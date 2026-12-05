@@ -15,6 +15,11 @@ interface Bespok3dNativeModule {
     label: string;
   }): Promise<void>;
   checkAccess(config: Bespok3dCredentials & { host: string }): Promise<Bespok3dAccessStatus>;
+  configurePush(config: Pick<Bespok3dCredentials, 'token' | 'certificatePem'> & {
+    host: string;
+    relayUrl: string;
+    allowInstall: boolean;
+  }): Promise<boolean>;
   helixScreenState(config: Pick<Bespok3dCredentials, 'token' | 'certificatePem'> & {
     host: string;
   }): Promise<Bespok3dHelixScreenState>;
@@ -264,6 +269,25 @@ export async function checkBespok3dAccess(
     return await requireNative().checkAccess({
       host: bespok3dHost(printerAddress),
       ...credentials,
+    });
+  } catch (error) {
+    throw asBespok3dError(error);
+  }
+}
+
+export async function configureBespok3dPush(
+  printerAddress: string,
+  credentials: Bespok3dCredentials,
+  relayUrl: string,
+  allowInstall: boolean,
+): Promise<boolean> {
+  try {
+    return await requireNative().configurePush({
+      host: bespok3dHost(printerAddress),
+      token: credentials.token,
+      certificatePem: credentials.certificatePem,
+      relayUrl,
+      allowInstall,
     });
   } catch (error) {
     throw asBespok3dError(error);

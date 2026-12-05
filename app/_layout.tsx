@@ -1,20 +1,21 @@
 import React, { useEffect } from 'react';
+import { AppState } from 'react-native';
+import { addPushTokenListener } from 'expo-notifications';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { DarkTheme, ThemeProvider } from '@react-navigation/native';
 import { SettingsProvider, useSettings } from '../hooks/useSettings';
 import { PrinterProvider } from '../hooks/usePrinterTransport';
+import { useMoonraker } from '../hooks/useMoonraker';
 import KlipperPromptDialog from '../components/KlipperPromptDialog';
 import FirstRunSetup from '../components/FirstRunSetup';
 import {
   configureFcmForPrinter,
-  getConfiguredFcmDeviceToken,
   initNotifications,
   registerFcmDeviceToken,
   subscribeToFcmAnnouncements,
 } from '../services/notifications';
-import { printerConnectionUrl } from '../services/moonraker';
 import { getSharedMakerWorldLink, getSharedModelFile } from '../services/nativeSlicer';
 import { setPendingModel } from '../services/pendingModel';
 import { colors } from '../constants/theme';
@@ -48,36 +49,13 @@ export default function RootLayout() {
 function AppShell() {
   const { settings, loaded } = useSettings();
   const router = useRouter();
-  const activePrinter = settings.printers.find((printer) => printer.id === settings.activePrinterId);
-  const activePrinterId = activePrinter?.id ?? '';
-  const activePrinterUrl = activePrinter ? printerConnectionUrl(activePrinter) : '';
 
   useEffect(() => {
     if (!loaded || settings.notificationMode !== 'fcm') return;
-    let cancelled = false;
-
-    (async () => {
-      const token = await registerFcmDeviceToken();
-      if (!token || cancelled) return;
-
-      await subscribeToFcmAnnouncements();
-      if (!activePrinterUrl || !activePrinterId || cancelled) return;
-
-      const configuredRegistration = await getConfiguredFcmDeviceToken();
-      if (configuredRegistration === `${activePrinterId}:${token}` || cancelled) return;
-
-      await configureFcmForPrinter(activePrinterUrl, activePrinterId, { sendTest: false });
-    })().catch(() => {});
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    activePrinterId,
-    activePrinterUrl,
-    loaded,
-    settings.notificationMode,
-  ]);
+    void registerFcmDeviceToken().then((token) => {
+      if (token) return subscribeToFcmAnnouncements();
+    }).catch(() => {});
+  }, [loaded, settings.notificationMode]);
 
   useEffect(() => {
     getSharedMakerWorldLink().then((shared) => {
@@ -99,6 +77,7 @@ function AppShell() {
   return (
     <>
       <PrinterProvider>
+        <PrinterPushRegistration />
         <ThemeProvider value={theme}>
           <StatusBar style="light" />
           <Stack screenOptions={{ headerShown: false }}>
@@ -115,4 +94,33 @@ function AppShell() {
       <FirstRunSetup visible={loaded && settings.printers.length === 0} />
     </>
   );
+}
+
+function PrinterPushRegistration() {
+  const { settings, loaded } = useSettings();
+  const { connection, activeUrl, status } = useMoonraker();
+  const printer = settings.printers.find((entry) => entry.id === settings.activePrinterId);
+  const printerId = printer?.kind === 'snapmaker-u1' ? printer.id : '';
+  const printState = status.print_stats?.state;
+  const canConfigure = Boolean(printState && printState !== 'printing' && printState !== 'paused');
+
+  useEffect(() => {
+    if (!loaded || settings.notificationMode !== 'fcm' || !canConfigure
+      || !printerId || !activeUrl || connection !== 'connected') return;
+    const refresh = (token?: string) => {
+      void configureFcmForPrinter(activeUrl, printerId, { sendTest: false, token }).catch(() => {});
+    };
+    refresh();
+    const app = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refresh();
+    });
+    const push = addPushTokenListener(({ type, data }) => {
+      if (type === 'android' && typeof data === 'string') refresh(data);
+    });
+    return () => {
+      app.remove();
+      push.remove();
+    };
+  }, [activeUrl, canConfigure, connection, loaded, printerId, settings.notificationMode]);
+  return null;
 }

@@ -482,19 +482,52 @@ class Bespok3dClient {
       Bespok3dBootstrapPackages.verifyOfficialInstallPackage(bytes, plugin.id, plugin.version)
       DownloadedPlugin(plugin, bytes, resolvedVars(plugin, requestedVars[plugin.id].orEmpty()))
     }
-    val boundary = "----HelixB3${UUID.randomUUID().toString().replace("-", "")}"
-    val body = buildBatchMultipart(boundary, packages)
-    val response = requestBytes(
-      host = host,
-      path = "/packages/install-batch",
-      method = "POST",
-      body = body,
-      contentType = "multipart/form-data; boundary=$boundary",
-      token = token,
-      certificatePem = certificatePem,
-      timeoutMs = INSTALL_TIMEOUT_MS,
-    )
-    return Bespok3dProtocol.parseInstallResult(response.body)
+    return uploadPackages(host, token, certificatePem, packages)
+  }
+
+  fun configurePush(
+    host: String,
+    token: String,
+    certificatePem: String,
+    relayUrl: String,
+    allowInstall: Boolean,
+    readPackage: () -> ByteArray,
+  ): Boolean {
+    Bespok3dProtocol.validateAccessToken(token)
+    require(HELIX_RELAY_URL.matches(relayUrl)) { "Invalid Helix relay URL." }
+    val pluginPath = "/plugins/helix-push"
+    val installed = try {
+      val response = request(host, "$pluginPath/config", "GET", null, token, certificatePem)
+      JSONObject(response.body).getJSONObject("vars")
+    } catch (error: Bespok3dHttpException) {
+      if (error.statusCode != 404) throw error
+      null
+    }
+    val configKey = "HELIX_RELAY_URL"
+    if (installed?.optString(configKey) == relayUrl) return true
+
+    val vars = mapOf(configKey to relayUrl)
+    if (installed == null) {
+      if (!allowInstall) return false
+      val plugin = Bespok3dPlugin(
+        id = "helix-push", title = "Helix Firebase notifications", version = "1.0.0",
+        tagline = "", category = "printing", repository = "", dependencies = emptyList(),
+        config = emptyList(),
+      )
+      val result = uploadPackages(host, token, certificatePem, listOf(DownloadedPlugin(plugin, readPackage(), vars)))
+      check(result.ok && result.installedIds == listOf(plugin.id)) {
+        "Bespok3d could not install Helix Firebase notifications. Check the printer is idle and Bespok3d is up to date."
+      }
+    } else {
+      val result = JSONObject(requestBytes(
+        host, "$pluginPath/reconfigure", "POST", JSONObject(vars).toString().toByteArray(),
+        "application/json", token, certificatePem, RECONFIGURE_TIMEOUT_MS,
+      ).body)
+      check(result.optBoolean("ok") && result.optString("plugin_id") == "helix-push") {
+        "Bespok3d could not refresh Helix Firebase notifications."
+      }
+    }
+    return true
   }
 
   /** Uploads only the exact HelixScreen package shipped in this APK. */
@@ -519,22 +552,10 @@ class Bespok3dClient {
       dependencies = emptyList(),
       config = emptyList(),
     )
-    val boundary = "----HelixB3${UUID.randomUUID().toString().replace("-", "")}"
-    val body = buildBatchMultipart(
-      boundary,
+    val result = uploadPackages(
+      host, token, certificatePem,
       listOf(DownloadedPlugin(plugin, bytes, mapOf("SCREEN_UI" to "snapmaker"))),
     )
-    val response = requestBytes(
-      host = host,
-      path = "/packages/install-batch",
-      method = "POST",
-      body = body,
-      contentType = "multipart/form-data; boundary=$boundary",
-      token = token,
-      certificatePem = certificatePem,
-      timeoutMs = INSTALL_TIMEOUT_MS,
-    )
-    val result = Bespok3dProtocol.parseInstallResult(response.body)
     require(result.installedIds.all { it == identity.id }) {
       "Bespok3d reported the wrong installed plugin"
     }
@@ -556,6 +577,26 @@ class Bespok3dClient {
     val bytes: ByteArray,
     val vars: Map<String, String>,
   )
+
+  private fun uploadPackages(
+    host: String,
+    token: String,
+    certificatePem: String,
+    packages: List<DownloadedPlugin>,
+  ): Bespok3dPluginInstallResult {
+    val boundary = "----HelixB3${UUID.randomUUID().toString().replace("-", "")}"
+    val response = requestBytes(
+      host = host,
+      path = "/packages/install-batch",
+      method = "POST",
+      body = buildBatchMultipart(boundary, packages),
+      contentType = "multipart/form-data; boundary=$boundary",
+      token = token,
+      certificatePem = certificatePem,
+      timeoutMs = INSTALL_TIMEOUT_MS,
+    )
+    return Bespok3dProtocol.parseInstallResult(response.body)
+  }
 
   private fun resolvedVars(
     plugin: Bespok3dPlugin,
@@ -747,6 +788,9 @@ class Bespok3dClient {
     const val DOWNLOAD_TIMEOUT_MS = 30_000
     const val INSTALL_TIMEOUT_MS = 300_000
     const val RECONFIGURE_TIMEOUT_MS = 60_000
+    val HELIX_RELAY_URL = Regex(
+      "https://us-east1-helix-edba4\\.cloudfunctions\\.net/relay/v1/events/[A-Za-z0-9_-]{43}",
+    )
     const val MAX_CONFIG_VALUE_LENGTH = 2_048
     const val MAX_SIGNATURE_BYTES = 16 * 1024
     const val MAX_CATALOG_BYTES = 2 * 1024 * 1024

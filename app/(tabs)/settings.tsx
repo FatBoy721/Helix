@@ -145,6 +145,7 @@ export default function SettingsScreen() {
   const [pendingRemoval, setPendingRemoval] = useState<PrinterEntry | null>(null);
   const [pendingRestart, setPendingRestart] = useState<RestartService | null>(null);
   const [restartingService, setRestartingService] = useState<RestartService | null>(null);
+  const [testingFirebase, setTestingFirebase] = useState(false);
 
   useEffect(() => {
     if (!loaded) return;
@@ -374,10 +375,18 @@ export default function SettingsScreen() {
     }
 
     if (draft.notificationMode === 'fcm') {
-      const configured = activeUrl && settings.activePrinterId
-        ? await configureFcmForPrinter(activeUrl, settings.activePrinterId)
-        : await sendFcmTestNotification();
-      report(configured ? t('Test sent. Check your notification tray.') : t('Test failed. Check Firebase setup.'));
+      if (testingFirebase) return;
+      setTestingFirebase(true);
+      try {
+        const configured = visibleActiveUrl && activePrinterForDisplay?.kind === 'snapmaker-u1'
+          ? await configureFcmForPrinter(visibleActiveUrl, activePrinterForDisplay.id)
+          : await sendFcmTestNotification();
+        report(configured ? t('Test sent. Check your notification tray.') : t('Test failed. Check Firebase setup.'));
+      } catch (reason) {
+        report(reason instanceof Error ? reason.message : t('Test failed. Check Firebase setup.'));
+      } finally {
+        setTestingFirebase(false);
+      }
       return;
     }
 
@@ -868,8 +877,13 @@ export default function SettingsScreen() {
                     value={draft.notifyTempWarning}
                     onChange={(v) => set({ notifyTempWarning: v })}
                   />
-                  <TouchableOpacity style={styles.smallBtn} onPress={testNotifications}>
-                    <Text style={styles.smallBtnText}>{t('Send test notification')}</Text>
+                  <TouchableOpacity style={styles.smallBtn} onPress={testNotifications} disabled={testingFirebase}>
+                    <Text style={styles.smallBtnText}>
+                      {testingFirebase ? t('Testing Firebase…')
+                        : draft.notificationMode === 'fcm' && activePrinterForDisplay?.kind === 'snapmaker-u1'
+                          ? t('Set up and test Firebase')
+                          : t('Send test notification')}
+                    </Text>
                   </TouchableOpacity>
                 </View>
               ) : null}

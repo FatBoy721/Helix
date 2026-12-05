@@ -72,6 +72,20 @@ class Bespok3dModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  @ReactMethod
+  fun configurePush(config: ReadableMap, promise: Promise) = background(promise, "push-setup-failed") {
+    client.configurePush(
+      host = config.requiredString("host"),
+      token = config.requiredString("token"),
+      certificatePem = config.requiredString("certificatePem"),
+      relayUrl = config.requiredString("relayUrl"),
+      allowInstall = config.getBoolean("allowInstall"),
+      readPackage = {
+        reactApplicationContext.assets.open("bespok3d/helix-push.b3").use { it.readBytes() }
+      },
+    )
+  }
+
   /** Reads which touchscreen UI the locally installed HelixScreen plugin selected. */
   @ReactMethod
   fun helixScreenState(config: ReadableMap, promise: Promise) =

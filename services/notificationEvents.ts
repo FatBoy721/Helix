@@ -29,3 +29,11 @@ export function withQueryParameter(url: string, key: string, value: string): str
   const separator = url.includes('?') ? '&' : '?';
   return `${url}${separator}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
 }
+
+export function detectU1PushTransport(config: string): 'paxx' | 'bespok3d' | null {
+  const includes = config.split(/\r?\n/)
+    .map((line) => /^\s*\[include\s+(?:\.\/)?([^\]]+)\]\s*(?:[#;].*)?$/i.exec(line)?.[1]?.trim());
+  if (includes.includes('extended/moonraker/*.cfg')) return 'paxx';
+  if (includes.some((include) => include?.startsWith('bespok3d/moonraker/'))) return 'bespok3d';
+  return null;
+}

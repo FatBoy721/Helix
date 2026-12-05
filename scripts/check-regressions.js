@@ -62,6 +62,7 @@ const {
   smoothRemainingEstimate,
 } = require(path.join('..', 'services', 'printEta.ts'));
 const {
+  detectU1PushTransport,
   historyFailureMessage,
   terminalPrintStateForHistory,
   withQueryParameter,
@@ -1088,6 +1089,13 @@ test('normalizes Moonraker history terminal states and failure messages', () => 
   assert.equal(terminalPrintStateForHistory('klippy_shutdown'), 'error');
   assert.equal(terminalPrintStateForHistory('in_progress'), '');
   assert.equal(historyFailureMessage({ error_message: ' Heater failed ' }), 'Heater failed');
+});
+
+test('detects active U1 notifier includes and ignores commented ones', () => {
+  assert.equal(detectU1PushTransport('[server]\r\n[include extended/moonraker/*.cfg]\r\n'), 'paxx');
+  assert.equal(detectU1PushTransport('#[include extended/moonraker/*.cfg]\n[include bespok3d/moonraker/*.cfg]'), 'bespok3d');
+  assert.equal(detectU1PushTransport('[include bespok3d/moonraker/main.cfg]'), 'bespok3d');
+  assert.equal(detectU1PushTransport('#[include bespok3d/moonraker/*.cfg]'), null);
 });
 
 test('appends webhook query parameters without breaking existing queries', () => {
