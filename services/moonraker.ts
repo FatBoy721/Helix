@@ -462,6 +462,9 @@ export function buildManualFilamentSlotCommand(
 export const api = {
   serverInfo: (base: string) => request(base, '/server/info'),
 
+  socketToken: (base: string, timeout: number) =>
+    request<string>(base, '/access/oneshot_token', {}, timeout),
+
   restartKlippy: (base: string) =>
     request<string>(base, '/printer/restart', { method: 'POST' }, 15000),
 

@@ -786,7 +786,7 @@ test('slicer offers AI Monitoring with the promised behavior and applies it befo
   assert.match(settingsScreen, /updatePosition\(event\.nativeEvent\.pageX\)/);
   assert.match(nativeSlicer, /setAiDetectionSensitivity\?\.\(value\)/);
   assert.match(settingsHook, /setNativeAiDetectionSensitivity\(migrated\.aiDetectionSensitivity\)/);
-  assert.match(settingsHook, /setNativeAiDetectionSensitivity\(next\.aiDetectionSensitivity\)/);
+  assert.match(settingsHook, /setNativeAiDetectionSensitivity\(current\.aiDetectionSensitivity\)/);
 });
 
 testAsync('Spoolman setup uses the firmware integration and reads back the server', async () => {

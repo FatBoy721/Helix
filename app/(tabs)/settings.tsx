@@ -33,6 +33,7 @@ import PrinterEditorModal from '../../components/settings/PrinterEditorModal';
 import ThemedDialog from '../../components/ThemedDialog';
 import { buildSettingsSavePatch, hasDraftChanges } from '../../services/settingsDraft';
 import { deleteBespok3dCredentialRecord } from '../../services/bespok3dSecureStore';
+import { deleteMoonrakerKey, saveMoonrakerKey } from '../../services/moonrakerCredentials';
 import {
   clearStoredFcmDeviceToken,
   configureFcmForPrinter,
@@ -239,6 +240,7 @@ export default function SettingsScreen() {
     // A deleted printer must not leave its bearer token or certificate behind.
     try {
       await deleteBespok3dCredentialRecord(p.id);
+      await deleteMoonrakerKey(p.id);
     } catch (error) {
       showAlert({
         title: 'Could not remove printer securely',
@@ -269,7 +271,8 @@ export default function SettingsScreen() {
     update(patch);
   };
 
-  const saveEditedPrinter = async (printer: PrinterEntry): Promise<boolean> => {
+  const saveEditedPrinter = async (printer: PrinterEntry, apiKey?: string): Promise<boolean> => {
+    if (apiKey !== undefined) await saveMoonrakerKey(printer, apiKey);
     const printers = draft.printers.map((p) => (p.id === printer.id ? printer : p));
     const patch: Partial<Settings> = { printers };
     const nextDraft: Settings = { ...draft, printers };
@@ -287,10 +290,13 @@ export default function SettingsScreen() {
 
     setDraft(nextDraft);
     await update(patch);
+    if (apiKey !== undefined && printer.id === settings.activePrinterId
+      && printer.url === settings.primaryUrl && printer.tailscaleUrl === settings.tailscaleUrl) reconnect();
     return true;
   };
 
-  const saveNewPrinter = async (printer: PrinterEntry): Promise<boolean> => {
+  const saveNewPrinter = async (printer: PrinterEntry, apiKey?: string): Promise<boolean> => {
+    if (apiKey !== undefined) await saveMoonrakerKey(printer, apiKey);
     const printers = [...settings.printers, printer];
     const patch: Partial<Settings> = {
       printers,

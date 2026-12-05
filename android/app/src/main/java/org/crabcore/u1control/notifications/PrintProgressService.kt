@@ -13,6 +13,8 @@ import android.os.Looper
 import android.os.SystemClock
 import org.crabcore.u1control.MainActivity
 import org.crabcore.u1control.R
+import org.crabcore.u1control.moonraker.MoonrakerCredentials
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -96,12 +98,16 @@ class PrintProgressService : Service() {
   }
 
   private fun fetchStatus(base: String): JSONObject? = runCatching {
-    val connection = URL("${base.trimEnd('/')}/printer/objects/query?$STATUS_QUERY")
+    val url = "${base.trimEnd('/')}/printer/objects/query?$STATUS_QUERY"
+    val connection = URL(url)
       .openConnection() as HttpURLConnection
     try {
       connection.connectTimeout = 4000
       connection.readTimeout = 4000
       connection.instanceFollowRedirects = false
+      url.toHttpUrlOrNull()?.let(MoonrakerCredentials::keyFor)?.let {
+        connection.setRequestProperty(MoonrakerCredentials.HEADER, it)
+      }
       if (connection.responseCode != 200) return null
       JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
         .getJSONObject("result").getJSONObject("status").takeIf {
