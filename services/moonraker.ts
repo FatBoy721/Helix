@@ -270,6 +270,13 @@ export function resolveSnapshotUrl(
   }
 }
 
+export class MoonrakerHttpError extends Error {
+  constructor(readonly status: number, body: string) {
+    super(`HTTP ${status}${body ? `: ${body.slice(0, 200)}` : ''}`);
+    this.name = 'MoonrakerHttpError';
+  }
+}
+
 async function request<T = any>(
   baseUrl: string,
   path: string,
@@ -282,7 +289,7 @@ async function request<T = any>(
     const res = await fetch(`${baseUrl}${path}`, { ...options, signal: controller.signal });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
+      throw new MoonrakerHttpError(res.status, body);
     }
     const json = await res.json();
     return json.result as T;
@@ -459,22 +466,28 @@ export const api = {
     channel: number,
     info: Record<string, unknown>,
   ) => {
-    const clearResult = await request<{ state?: string; message?: string }>(
-      base,
-      '/printer/filament_detect/set',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel, info: {} }),
-      },
-    );
-    if (clearResult?.state === 'error') {
-      throw new Error(clearResult.message || 'PAXX rejected the RFID cache clear.');
+    const script = buildManualFilamentSlotCommand(channel, info);
+    try {
+      const clearResult = await request<{ state?: string; message?: string }>(
+        base,
+        '/printer/filament_detect/set',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ channel, info: {} }),
+        },
+      );
+      if (clearResult?.state === 'error') {
+        throw new Error(clearResult.message || 'The printer rejected the RFID cache clear.');
+      }
+    } catch (error) {
+      // Stock Klipper has the forced manual setter without the optional RFID webhook.
+      if (!(error instanceof MoonrakerHttpError) || error.status !== 404) throw error;
     }
 
     return request(
       base,
-      `/printer/gcode/script?script=${encodeURIComponent(buildManualFilamentSlotCommand(channel, info))}`,
+      `/printer/gcode/script?script=${encodeURIComponent(script)}`,
       { method: 'POST' },
       60000,
     );

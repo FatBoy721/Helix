@@ -85,6 +85,7 @@ const {
   findPandaBreathTemperatureSource,
 } = require(path.join('..', 'services', 'chamberTemperature.ts'));
 const {
+  api,
   buildAiMonitoringCommand,
   buildManualFilamentSlotCommand,
   fileUrl,
@@ -126,6 +127,19 @@ function test(name, fn) {
     console.error(`FAIL ${name}`);
     throw error;
   }
+}
+
+let pendingTests = Promise.resolve();
+function testAsync(name, fn) {
+  pendingTests = pendingTests.then(async () => {
+    try {
+      await fn();
+      console.log(`PASS ${name}`);
+    } catch (error) {
+      console.error(`FAIL ${name}`, error);
+      process.exitCode = 1;
+    }
+  });
 }
 
 test('normalizes invalid macro display to show all', () => {
@@ -753,6 +767,40 @@ test('slicer offers AI Monitoring with the promised behavior and applies it befo
   assert.match(nativeSlicer, /setAiDetectionSensitivity\?\.\(value\)/);
   assert.match(settingsHook, /setNativeAiDetectionSensitivity\(migrated\.aiDetectionSensitivity\)/);
   assert.match(settingsHook, /setNativeAiDetectionSensitivity\(next\.aiDetectionSensitivity\)/);
+});
+
+testAsync('manual filament writes use the stock setter when the RFID webhook is absent', async () => {
+  const originalFetch = global.fetch;
+  try {
+    for (const [status, response, writes] of [
+      [404, { error: { message: 'Not Found' } }, true],
+      [200, { result: { state: 'success' } }, true],
+      [200, { result: { state: 'error', message: 'RFID rejected' } }, false],
+      [401, { error: { message: 'Unauthorized' } }, false],
+      [500, { error: { message: 'Unavailable' } }, false],
+    ]) {
+      const calls = [];
+      global.fetch = async (url, options) => {
+        calls.push({ url: new URL(url), options });
+        return calls.length === 1
+          ? Response.json(response, { status })
+          : Response.json({ result: 'ok' });
+      };
+      const write = api.setFilamentSlot('http://printer:7125', 2, {});
+      if (writes) {
+        assert.equal(await write, 'ok');
+        assert.equal(calls[1].url.pathname, '/printer/gcode/script');
+        assert.match(calls[1].url.searchParams.get('script'), /CONFIG_EXTRUDER=2 .*FORCE=1/);
+      } else {
+        await assert.rejects(write);
+        assert.equal(calls.length, 1);
+      }
+      assert.equal(calls[0].url.pathname, '/printer/filament_detect/set');
+      assert.deepEqual(JSON.parse(calls[0].options.body), { channel: 2, info: {} });
+    }
+  } finally {
+    global.fetch = originalFetch;
+  }
 });
 
 test('buildManualFilamentSlotCommand rejects out-of-range and non-integer channels', () => {
