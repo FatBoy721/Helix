@@ -10,11 +10,10 @@ interface Bespok3dNativeModule {
     sshHostKeySha256: string;
     label: string;
   }): Promise<Bespok3dU1EnrollmentResult>;
-  requestAccess(config: {
+  requestAccess(config: Bespok3dCredentials & {
     host: string;
     label: string;
-    publicKey?: string;
-  }): Promise<Bespok3dPendingAccess>;
+  }): Promise<void>;
   checkAccess(config: Bespok3dCredentials & { host: string }): Promise<Bespok3dAccessStatus>;
   helixScreenState(config: Pick<Bespok3dCredentials, 'token' | 'certificatePem'> & {
     host: string;
@@ -78,8 +77,6 @@ export interface Bespok3dU1EnrollmentResult extends Bespok3dCredentials {
   jinniVersion: string;
   completedSteps: string[];
 }
-
-export type Bespok3dPendingAccess = Bespok3dCredentials;
 
 export type Bespok3dAccessStatus =
   | { granted: false; version?: undefined; printerUuid?: undefined }
@@ -240,19 +237,18 @@ export async function enrollBespok3dU1(
 }
 
 /**
- * Creates a pending phone identity. The returned token and certificate are
- * secrets and must be placed in SecureStore by the UI phase, never AsyncStorage.
+ * Submits a saved phone identity to the daemon whose certificate the user reviewed.
  */
 export async function requestBespok3dAccess(
   printerAddress: string,
   label: string,
-  publicKey?: string,
-): Promise<Bespok3dPendingAccess> {
+  credentials: Bespok3dCredentials,
+): Promise<void> {
   try {
     return await requireNative().requestAccess({
       host: bespok3dHost(printerAddress),
       label: label.trim(),
-      publicKey: publicKey?.trim(),
+      ...credentials,
     });
   } catch (error) {
     throw asBespok3dError(error);

@@ -11,6 +11,7 @@ import {
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import type { PrinterEntry } from '../../hooks/useSettings';
 import {
+  checkBespok3dAccess,
   configureBespok3dHelixScreen,
   enrollBespok3dU1,
   getBespok3dHelixScreenState,
@@ -19,6 +20,9 @@ import {
   listBespok3dPlugins,
   preflightBespok3dU1,
   prepareBespok3dU1Enrollment,
+  probeBespok3d,
+  requestBespok3dAccess,
+  type Bespok3dProbe,
   type Bespok3dPlugin,
   type Bespok3dPluginCatalog,
   type Bespok3dPluginConfigField,
@@ -31,7 +35,10 @@ import {
 import {
   createEnrolledBespok3dCredentialRecord,
   createPreparedBespok3dCredentialRecord,
-  type Bespok3dEnrolledCredentialRecord,
+  BESPOK3D_CREDENTIAL_RECORD_VERSION,
+  hasBespok3dAccess,
+  type Bespok3dAuthorizedCredentialRecord,
+  type Bespok3dPairingCredentialRecord,
 } from '../../services/bespok3dCredentials';
 import {
   readBespok3dCredentialRecord,
@@ -42,6 +49,11 @@ import ThemedDialog, { type DialogAction } from '../ThemedDialog';
 import { alpha, COCKPIT } from '../dashboard/shared';
 
 type Stage =
+  | 'detecting'
+  | 'setup'
+  | 'pair'
+  | 'pair-request'
+  | 'pair-wait'
   | 'password'
   | 'checking'
   | 'review'
@@ -62,10 +74,13 @@ interface Props {
 }
 
 export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: Props) {
-  const [stage, setStage] = useState<Stage>('password');
+  const [stage, setStage] = useState<Stage>('detecting');
+  const [daemon, setDaemon] = useState<Bespok3dProbe | null>(null);
+  const [pending, setPending] = useState<Bespok3dPairingCredentialRecord | null>(null);
+  const [detectionAttempt, setDetectionAttempt] = useState(0);
   const [password, setPassword] = useState('');
   const [preflight, setPreflight] = useState<Bespok3dU1Preflight | null>(null);
-  const [enrolled, setEnrolled] = useState<Bespok3dEnrolledCredentialRecord | null>(null);
+  const [enrolled, setEnrolled] = useState<Bespok3dAuthorizedCredentialRecord | null>(null);
   const [catalog, setCatalog] = useState<Bespok3dPluginCatalog | null>(null);
   const [selectedPlugins, setSelectedPlugins] = useState<string[]>([]);
   const [pluginVars, setPluginVars] = useState<Bespok3dPluginVars>({});
@@ -73,13 +88,17 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
   const [helixScreen, setHelixScreen] = useState<Bespok3dHelixScreenState | null>(null);
   const [screenBusy, setScreenBusy] = useState(false);
   const [error, setError] = useState('');
+  const address = printer ? printerConnectionUrl(printer) : '';
+  const printerId = printer?.id;
 
   useEffect(() => {
     let live = true;
-    if (!visible || !printer) return () => { live = false; };
+    if (!visible || !printerId) return () => { live = false; };
     setPassword('');
     setPreflight(null);
     setEnrolled(null);
+    setDaemon(null);
+    setPending(null);
     setCatalog(null);
     setSelectedPlugins([]);
     setPluginVars({});
@@ -87,16 +106,70 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
     setHelixScreen(null);
     setScreenBusy(false);
     setError('');
-    setStage('password');
-    readBespok3dCredentialRecord(printer.id)
-      .then((record) => {
-        if (!live || record?.status !== 'enrolled') return;
-        setEnrolled(record);
-        setStage('complete');
-      })
-      .catch(() => {});
+    setStage('detecting');
+    (async () => {
+      const record = await readBespok3dCredentialRecord(printerId);
+      if (!live) return;
+      if (record?.status === 'pending') {
+        setPending(record);
+        setStage('pair-wait');
+        return;
+      }
+      if (hasBespok3dAccess(record)) {
+        const access = await checkBespok3dAccess(address, record);
+        if (!live) return;
+        if (access.granted) {
+          setEnrolled(record);
+          setStage('complete');
+          return;
+        }
+      }
+      const found = await probeBespok3d(address);
+      if (!live) return;
+      setDaemon(found);
+      setStage('pair');
+    })().catch((reason) => {
+      if (!live) return;
+      setError(reason instanceof Error ? reason.message : String(reason));
+      setStage('setup');
+    });
     return () => { live = false; };
-  }, [printer, visible]);
+  }, [address, detectionAttempt, printerId, visible]);
+
+  useEffect(() => {
+    if (!visible || stage !== 'pair-wait' || !pending || pending.printerId !== printerId) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      try {
+        const access = await checkBespok3dAccess(address, pending);
+        if (!live) return;
+        if (access.granted) {
+          const paired: Bespok3dAuthorizedCredentialRecord = {
+            ...pending,
+            status: 'paired',
+            daemonVersion: access.version,
+            printerUuid: access.printerUuid,
+          };
+          await writeBespok3dCredentialRecord(paired);
+          if (!live) return;
+          setEnrolled(paired);
+          setPending(null);
+          setError('');
+          setStage('complete');
+          return;
+        }
+      } catch (reason) {
+        if (live) setError(reason instanceof Error ? reason.message : String(reason));
+      }
+      if (live) timer = setTimeout(check, 3000);
+    };
+    void check();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [address, pending, printerId, stage, visible]);
 
   useEffect(() => {
     let live = true;
@@ -111,7 +184,8 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
     return () => { live = false; };
   }, [enrolled, printer, visible]);
 
-  const busy = stage === 'checking'
+  const busy = stage === 'pair-request'
+    || stage === 'checking'
     || stage === 'installing'
     || stage === 'helixscreen-installing'
     || stage === 'plugin-loading'
@@ -121,6 +195,37 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
     if (busy) return;
     setPassword('');
     onClose();
+  };
+
+  const sendPairingRequest = async () => {
+    if (!printerId || (!pending && !daemon)) return;
+    setStage('pair-request');
+    setError('');
+    let request = pending;
+    try {
+      if (!request && daemon) {
+        const prepared: Bespok3dPairingCredentialRecord = {
+          ...await prepareBespok3dU1Enrollment(),
+          version: BESPOK3D_CREDENTIAL_RECORD_VERSION,
+          status: 'pending',
+          printerId,
+          label: 'Helix Android',
+          certificatePem: daemon.certificatePem,
+          certificateSha256: daemon.certificateSha256,
+          daemonVersion: daemon.version,
+        };
+        await writeBespok3dCredentialRecord(prepared);
+        request = prepared;
+        setPending(request);
+      }
+      if (!request) return;
+      const access = await checkBespok3dAccess(address, request);
+      if (!access.granted) await requestBespok3dAccess(address, request.label, request);
+      setStage('pair-wait');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+      setStage(request ? 'pair-wait' : 'pair');
+    }
   };
 
   const checkPrinter = async () => {
@@ -295,6 +400,20 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
   };
 
   const actions: DialogAction[] = (() => {
+    if (stage === 'detecting') return [{ text: 'Close', onPress: close }];
+    if (stage === 'setup') return [
+      { text: 'Check again', icon: 'refresh', variant: 'primary', onPress: () => setDetectionAttempt((n) => n + 1) },
+      { text: 'Set up a new installation', onPress: () => { setError(''); setStage('password'); } },
+      { text: 'Close', onPress: close },
+    ];
+    if (stage === 'pair') return [
+      { text: 'Request access', icon: 'link-variant', variant: 'primary', onPress: sendPairingRequest },
+      { text: 'Close', onPress: close },
+    ];
+    if (stage === 'pair-wait') return [
+      { text: 'Done', variant: 'primary', onPress: close },
+      { text: 'Resend request', onPress: sendPairingRequest },
+    ];
     if (stage === 'password') return [
       {
         text: 'Check printer',
@@ -328,13 +447,6 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
       return [
         { text: 'Choose plugins', icon: 'puzzle-outline', variant: 'primary', onPress: loadPlugins },
         { text: 'Done', icon: 'check', onPress: close },
-        {
-          text: 'Check or reinstall',
-          onPress: () => {
-            setEnrolled(null);
-            setStage('password');
-          },
-        },
       ];
     }
     if (stage === 'helixscreen-confirm') return [
@@ -366,7 +478,9 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
       { text: 'Try again', icon: 'refresh', variant: 'primary', onPress: () => setStage('password') },
       { text: 'Close', onPress: close },
     ];
-    const busyText = stage === 'checking'
+    const busyText = stage === 'pair-request'
+      ? 'Requesting access…'
+      : stage === 'checking'
       ? 'Checking…'
       : stage === 'helixscreen-installing'
         ? 'Installing HelixScreen…'
@@ -379,6 +493,11 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
   const title = stage === 'plugin-result'
     ? (pluginResult?.ok ? 'Plugins installed' : 'Plugin install results')
     : ({
+        detecting: 'Looking for Bespok3d',
+        setup: 'Bespok3d setup',
+        pair: 'Pair with Bespok3d',
+        'pair-request': 'Requesting access',
+        'pair-wait': 'Waiting for approval',
         password: 'Set up Bespok3d',
         checking: 'Checking your U1',
         review: 'Confirm U1 enrollment',
@@ -402,6 +521,24 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
       actions={actions}
     >
       <View style={styles.body}>
+        {stage === 'detecting' || stage === 'pair-request' ? (
+          <ActivityIndicator size="large" color={COCKPIT.accent} />
+        ) : null}
+        {stage === 'setup' ? (
+          <Text style={styles.copy}>
+            Helix couldn’t reach a Bespok3d daemon. If it’s already installed, connect to the printer’s network and check again.
+          </Text>
+        ) : null}
+        {stage === 'pair' || stage === 'pair-wait' ? (
+          <>
+            <Text style={styles.copy}>
+              {stage === 'pair'
+                ? 'Helix found Bespok3d on this printer. Request access to pair this phone.'
+                : 'Open this printer’s access settings in an already paired Bespok3d Desktop app. Compare the certificate fingerprint and approve Helix Android.'}
+            </Text>
+            <Fact label="Certificate" value={pending?.certificateSha256 ?? daemon?.certificateSha256 ?? ''} mono />
+          </>
+        ) : null}
         {stage === 'password' ? (
           <>
             {enrolled ? <Text style={styles.note}>Checking again will not remove your saved access.</Text> : null}
@@ -478,7 +615,7 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
           <>
             <Fact label="Printer" value={printer?.name || 'Snapmaker U1'} />
             <Fact label="Daemon" value={enrolled.daemonVersion} />
-            <Fact label="U1 adapter" value={enrolled.jinniVersion} />
+            {enrolled.status === 'enrolled' ? <Fact label="U1 adapter" value={enrolled.jinniVersion} /> : null}
             <Fact label="Certificate" value={enrolled.certificateSha256} mono />
             {helixScreen?.installed ? (
               <View style={styles.screenCard}>

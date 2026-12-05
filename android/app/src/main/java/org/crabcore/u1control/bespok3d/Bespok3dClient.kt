@@ -8,7 +8,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -26,13 +25,6 @@ data class Bespok3dProbe(
   val version: String,
   val license: String,
   val source: String,
-  val certificatePem: String,
-  val certificateSha256: String,
-)
-
-data class Bespok3dAccessRequest(
-  val identity: String,
-  val token: String,
   val certificatePem: String,
   val certificateSha256: String,
 )
@@ -396,22 +388,14 @@ class Bespok3dClient {
     )
   }
 
-  fun requestAccess(host: String, label: String, publicKey: String = ""): Bespok3dAccessRequest {
-    val identity = "helix-${UUID.randomUUID()}"
-    val token = ByteArray(32).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
-    val body = Bespok3dProtocol.accessRequestBody(label.trim(), identity, token, publicKey)
-    val response = request(host, "/access/request", "POST", body, null, null)
+  fun requestAccess(host: String, label: String, identity: String, token: String, certificatePem: String) {
+    val body = Bespok3dProtocol.accessRequestBody(label.trim(), identity, token, "")
+    val response = request(host, "/access/request", "POST", body, null, certificatePem)
     val returnedPem = Bespok3dProtocol.parseAccessResponse(response.body)
     val returnedCertificate = certificate(returnedPem)
     if (!returnedCertificate.encoded.contentEquals(response.leaf.encoded)) {
       throw CertificateException("Bespok3d pairing certificate did not match the connected printer")
     }
-    return Bespok3dAccessRequest(
-      identity,
-      token,
-      returnedPem,
-      Bespok3dProtocol.certificateSha256(returnedCertificate.encoded),
-    )
   }
 
   fun status(host: String, token: String, certificatePem: String): Bespok3dStatus {
@@ -655,6 +639,7 @@ class Bespok3dClient {
     connection.connectTimeout = TIMEOUT_MS
     connection.readTimeout = timeoutMs
     connection.requestMethod = method
+    connection.instanceFollowRedirects = false
     connection.hostnameVerifier = HostnameVerifier { _, _ -> true }
     connection.sslSocketFactory = socketFactory(certificatePem)
     connection.setRequestProperty("Accept", "application/json")
@@ -676,7 +661,7 @@ class Bespok3dClient {
         connection.inputStream
       }
       val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-      if (status >= HttpURLConnection.HTTP_BAD_REQUEST) {
+      if (status !in 200..299) {
         throw Bespok3dHttpException(status, "Bespok3d returned HTTP $status")
       }
       return Response(text, leaf)

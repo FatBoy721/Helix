@@ -42,17 +42,14 @@ class Bespok3dModule(reactContext: ReactApplicationContext) :
   /** Adds a pending phone request; an already-authorized Bespok3d client must approve it. */
   @ReactMethod
   fun requestAccess(config: ReadableMap, promise: Promise) = background(promise) {
-    val result = client.requestAccess(
+    client.requestAccess(
       host = config.requiredString("host"),
       label = config.requiredString("label"),
-      publicKey = config.optionalString("publicKey"),
+      identity = config.requiredString("identity"),
+      token = config.requiredString("token"),
+      certificatePem = config.requiredString("certificatePem"),
     )
-    Arguments.createMap().apply {
-      putString("identity", result.identity)
-      putString("token", result.token)
-      putString("certificatePem", result.certificatePem)
-      putString("certificateSha256", result.certificateSha256)
-    }
+    null
   }
 
   /** Returns granted=false only for the daemon's explicit 401 pending response. */

@@ -1322,6 +1322,13 @@ test('falls back to the generic Klipper profile for unknown machines', () => {
   assert.equal(DEFAULT_PRINTER_KIND, 'generic-klipper');
 });
 
+test('detects the stock U1 and Bespok3d from Snapmaker Klipper objects', () => {
+  assert.equal(detectPrinterKind({
+    objects: ['print_stats', 'machine_state_manager', 'print_task_config'],
+  }), 'snapmaker-u1');
+  assert.equal(detectPrinterKind({ objects: ['print_task_config'] }), 'generic-klipper');
+});
+
 test('U1 identity wins over an unrelated hostname', () => {
   assert.equal(
     detectPrinterKind({ machineType: 'U1', hostname: 'flashforge' }),
@@ -2977,6 +2984,13 @@ test('Bespok3d enrollment credentials fail closed and stay scoped to one printer
   assert.equal(enrolled.status, 'enrolled');
   assert.equal(enrolled.daemonVersion, '0.12.24');
   assert.equal(enrolled.completedSteps, undefined);
+
+  const { sshHostKeySha256, jinniVersion, ...access } = enrolled;
+  const pending = { ...access, status: 'pending' };
+  assert.deepEqual(normalizeBespok3dCredentialRecord(pending), pending);
+  assert.equal(normalizeBespok3dCredentialRecord({ ...pending, status: 'paired' }), null);
+  const paired = { ...pending, status: 'paired', printerUuid: 'printer-uuid' };
+  assert.deepEqual(normalizeBespok3dCredentialRecord(paired), paired);
 });
 
 test('Bespok3d enrollment lives under Tools, stays U1-only, and saves before mutation', () => {
