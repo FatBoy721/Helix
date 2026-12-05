@@ -29,3 +29,28 @@ export function withQueryParameter(url: string, key: string, value: string): str
   const separator = url.includes('?') ? '&' : '?';
   return `${url}${separator}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
 }
+
+export function detectU1PushTransport(config: string): 'paxx' | 'bespok3d' | null {
+  const includes = config.split(/\r?\n/)
+    .map((line) => /^\s*\[include\s+(?:\.\/)?([^\]]+)\]\s*(?:[#;].*)?$/i.exec(line)?.[1]?.trim());
+  if (includes.some((include) => include?.startsWith('bespok3d/moonraker/'))) return 'bespok3d';
+  if (includes.includes('extended/moonraker/*.cfg')) return 'paxx';
+  return null;
+}
+
+export interface MoonrakerNotifier {
+  name: string;
+  url: string;
+  events: string[];
+}
+
+export function hasConfiguredNotifiers(
+  loaded: MoonrakerNotifier[] | undefined,
+  expected: MoonrakerNotifier[],
+): boolean {
+  return expected.every((notifier) => loaded?.some(({ name, url, events }) =>
+    name === notifier.name && url === notifier.url
+      && events?.length === notifier.events.length
+      && notifier.events.every((event) => events.includes(event)),
+  ));
+}

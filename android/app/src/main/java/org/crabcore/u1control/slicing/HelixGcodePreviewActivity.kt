@@ -28,6 +28,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
+import org.crabcore.u1control.moonraker.MoonrakerCredentials
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
@@ -549,7 +550,7 @@ class HelixGcodePreviewActivity : Activity() {
   private fun fetchPrinterState(primaryUrl: String, onResult: (String, Int, String) -> Unit) {
     val candidates = resolveCandidates(primaryUrl)
     Thread {
-      val client = OkHttpClient.Builder()
+      val client = MoonrakerCredentials.protect(OkHttpClient.Builder())
         .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
         .build()
@@ -657,7 +658,7 @@ class HelixGcodePreviewActivity : Activity() {
         // upload — the status card may have probed LAN and failed when the user
         // is away from home. Pick the first candidate that answers a print_stats
         // probe; if none do, the printer really is offline.
-        val probeClient = OkHttpClient.Builder()
+        val probeClient = MoonrakerCredentials.protect(OkHttpClient.Builder())
           .connectTimeout(4, TimeUnit.SECONDS)
           .readTimeout(4, TimeUnit.SECONDS)
           .build()
@@ -687,7 +688,7 @@ class HelixGcodePreviewActivity : Activity() {
         // needs the same size-scaled window HelixSlicerModule.uploadGcode uses.
         val sizeMb = file.length() / (1024L * 1024L)
         val timeoutSec = maxOf(30L, minOf(300L, sizeMb + 30L))
-        val client = OkHttpClient.Builder()
+        val client = MoonrakerCredentials.protect(OkHttpClient.Builder())
           .connectTimeout(20, TimeUnit.SECONDS)
           .writeTimeout(timeoutSec, TimeUnit.SECONDS)
           .readTimeout(timeoutSec, TimeUnit.SECONDS)

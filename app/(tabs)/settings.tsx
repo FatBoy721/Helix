@@ -33,6 +33,7 @@ import PrinterEditorModal from '../../components/settings/PrinterEditorModal';
 import ThemedDialog from '../../components/ThemedDialog';
 import { buildSettingsSavePatch, hasDraftChanges } from '../../services/settingsDraft';
 import { deleteBespok3dCredentialRecord } from '../../services/bespok3dSecureStore';
+import { deleteMoonrakerKey, saveMoonrakerKey } from '../../services/moonrakerCredentials';
 import {
   clearStoredFcmDeviceToken,
   configureFcmForPrinter,
@@ -55,13 +56,12 @@ import {
 } from '../../components/settings/nova';
 import {
   api,
-  applyConfigIfChanged,
   type AiDetectionSensitivity,
   isTailscaleUrl,
-  normalizeBaseUrl,
   normalizeMoonrakerUrl,
   printerConnectionUrl,
 } from '../../services/moonraker';
+import { configurePrinterSpoolman } from '../../services/spoolmanSetup';
 import { getMakerWorldCookies } from '../../services/nativeSlicer';
 import type { DiscoveredPrinter } from '../../services/printerDiscovery';
 import { printerEntryFromDiscovery } from '../../services/printerSetup';
@@ -107,6 +107,7 @@ const NOTIFY_KEYS = [
   'notifyPrintPaused',
   'notifyPrintCancelled',
   'notifyPrintProgress',
+  'notifyOngoingPrint',
   'notifyFilamentRunout',
   'notifySwapComplete',
   'notifyPrinterError',
@@ -144,6 +145,7 @@ export default function SettingsScreen() {
   const [pendingRemoval, setPendingRemoval] = useState<PrinterEntry | null>(null);
   const [pendingRestart, setPendingRestart] = useState<RestartService | null>(null);
   const [restartingService, setRestartingService] = useState<RestartService | null>(null);
+  const [testingFirebase, setTestingFirebase] = useState(false);
 
   useEffect(() => {
     if (!loaded) return;
@@ -238,6 +240,7 @@ export default function SettingsScreen() {
     // A deleted printer must not leave its bearer token or certificate behind.
     try {
       await deleteBespok3dCredentialRecord(p.id);
+      await deleteMoonrakerKey(p.id);
     } catch (error) {
       showAlert({
         title: 'Could not remove printer securely',
@@ -268,7 +271,8 @@ export default function SettingsScreen() {
     update(patch);
   };
 
-  const saveEditedPrinter = async (printer: PrinterEntry): Promise<boolean> => {
+  const saveEditedPrinter = async (printer: PrinterEntry, apiKey?: string): Promise<boolean> => {
+    if (apiKey !== undefined) await saveMoonrakerKey(printer, apiKey);
     const printers = draft.printers.map((p) => (p.id === printer.id ? printer : p));
     const patch: Partial<Settings> = { printers };
     const nextDraft: Settings = { ...draft, printers };
@@ -286,10 +290,13 @@ export default function SettingsScreen() {
 
     setDraft(nextDraft);
     await update(patch);
+    if (apiKey !== undefined && printer.id === settings.activePrinterId
+      && printer.url === settings.primaryUrl && printer.tailscaleUrl === settings.tailscaleUrl) reconnect();
     return true;
   };
 
-  const saveNewPrinter = async (printer: PrinterEntry): Promise<boolean> => {
+  const saveNewPrinter = async (printer: PrinterEntry, apiKey?: string): Promise<boolean> => {
+    if (apiKey !== undefined) await saveMoonrakerKey(printer, apiKey);
     const printers = [...settings.printers, printer];
     const patch: Partial<Settings> = {
       printers,
@@ -373,10 +380,29 @@ export default function SettingsScreen() {
     }
 
     if (draft.notificationMode === 'fcm') {
-      const configured = activeUrl && settings.activePrinterId
-        ? await configureFcmForPrinter(activeUrl, settings.activePrinterId)
-        : await sendFcmTestNotification();
-      report(configured ? t('Test sent. Check your notification tray.') : t('Test failed. Check Firebase setup.'));
+      if (testingFirebase) return;
+      setTestingFirebase(true);
+      try {
+        if (visibleActiveUrl && activePrinterForDisplay?.kind === 'snapmaker-u1') {
+          const result = await configureFcmForPrinter(visibleActiveUrl, activePrinterForDisplay.id);
+          if (result === 'printer-test-sent') {
+            report(t('Printer test sent. Check your notification tray.'));
+          } else if (result === 'phone-test-sent') {
+            report(t('Moonraker loaded the notifiers. A phone test was sent. The next print event will test printer delivery.'));
+          } else if (result === 'phone-test-failed') {
+            report(t('Moonraker loaded the notifiers, but the phone test failed.'));
+          } else {
+            report(t('Test failed. Check Firebase setup.'));
+          }
+        } else {
+          const sent = await sendFcmTestNotification();
+          report(sent ? t('Phone test sent. Check your notification tray.') : t('Test failed. Check Firebase setup.'));
+        }
+      } catch (reason) {
+        report(reason instanceof Error ? reason.message : t('Test failed. Check Firebase setup.'));
+      } finally {
+        setTestingFirebase(false);
+      }
       return;
     }
 
@@ -835,6 +861,13 @@ export default function SettingsScreen() {
                     value={draft.notifyPrintProgress}
                     onChange={(v) => set({ notifyPrintProgress: v })}
                   />
+                  {Platform.OS === 'android' && (
+                    <Toggle
+                      label={t('Persistent print progress')}
+                      value={draft.notifyOngoingPrint}
+                      onChange={(v) => set({ notifyOngoingPrint: v })}
+                    />
+                  )}
                   <Toggle
                     label={t('Filament runout')}
                     value={draft.notifyFilamentRunout}
@@ -860,8 +893,13 @@ export default function SettingsScreen() {
                     value={draft.notifyTempWarning}
                     onChange={(v) => set({ notifyTempWarning: v })}
                   />
-                  <TouchableOpacity style={styles.smallBtn} onPress={testNotifications}>
-                    <Text style={styles.smallBtnText}>{t('Send test notification')}</Text>
+                  <TouchableOpacity style={styles.smallBtn} onPress={testNotifications} disabled={testingFirebase}>
+                    <Text style={styles.smallBtnText}>
+                      {testingFirebase ? t('Testing Firebase…')
+                        : draft.notificationMode === 'fcm' && activePrinterForDisplay?.kind === 'snapmaker-u1'
+                          ? t('Set up and test Firebase')
+                          : t('Send test notification')}
+                    </Text>
                   </TouchableOpacity>
                 </View>
               ) : null}
@@ -1034,9 +1072,6 @@ function MakerWorldCard() {
   );
 }
 
-// shows the Spoolman server the PRINTER is configured with (it lives in
-// moonraker.conf, not in app settings) and lets you set/change it without
-// touching the printer — same upload+restart flow as the Spoolman tab.
 function SpoolmanCard({ activeUrl }: { activeUrl: string }) {
   const { settings } = useSettings();
   const { showAlert, alertDialog } = useThemedAlert();
@@ -1063,21 +1098,14 @@ function SpoolmanCard({ activeUrl }: { activeUrl: string }) {
   }, [activeUrl]);
 
   const apply = async () => {
-    const server = normalizeBaseUrl(input);
-    if (!server) return;
+    if (!input.trim() || !activePrinter) return;
     setBusy(true);
     try {
-      const changed = await applyConfigIfChanged(
-        activeUrl,
-        'extended/moonraker',
-        'spoolman.cfg',
-        `# Spoolman filament tracking (written by Helix)\n[spoolman]\nserver: ${server}\nsync_rate: 5\n`
-      );
-      if (changed) await new Promise((r) => setTimeout(r, 8000));
+      const server = await configurePrinterSpoolman(activeUrl, activePrinter.id, input);
       setCurrent(server);
       showAlert({
         title: t('Saved'),
-        message: t('Printer now reports filament usage to this Spoolman server.'),
+        message: t('Moonraker loaded the Spoolman server address.'),
         icon: 'check-circle-outline',
       });
     } catch (e: unknown) {

@@ -42,17 +42,14 @@ class Bespok3dModule(reactContext: ReactApplicationContext) :
   /** Adds a pending phone request; an already-authorized Bespok3d client must approve it. */
   @ReactMethod
   fun requestAccess(config: ReadableMap, promise: Promise) = background(promise) {
-    val result = client.requestAccess(
+    client.requestAccess(
       host = config.requiredString("host"),
       label = config.requiredString("label"),
-      publicKey = config.optionalString("publicKey"),
+      identity = config.requiredString("identity"),
+      token = config.requiredString("token"),
+      certificatePem = config.requiredString("certificatePem"),
     )
-    Arguments.createMap().apply {
-      putString("identity", result.identity)
-      putString("token", result.token)
-      putString("certificatePem", result.certificatePem)
-      putString("certificateSha256", result.certificateSha256)
-    }
+    null
   }
 
   /** Returns granted=false only for the daemon's explicit 401 pending response. */
@@ -73,6 +70,31 @@ class Bespok3dModule(reactContext: ReactApplicationContext) :
       if (error.statusCode != 401) throw error
       Arguments.createMap().apply { putBoolean("granted", false) }
     }
+  }
+
+  @ReactMethod
+  fun configureSpoolman(config: ReadableMap, promise: Promise) = background(promise, "spoolman-setup-failed") {
+    client.configureSpoolman(
+      host = config.requiredString("host"),
+      token = config.requiredString("token"),
+      certificatePem = config.requiredString("certificatePem"),
+      server = config.requiredString("server"),
+    )
+    null
+  }
+
+  @ReactMethod
+  fun configurePush(config: ReadableMap, promise: Promise) = background(promise, "push-setup-failed") {
+    client.configurePush(
+      host = config.requiredString("host"),
+      token = config.requiredString("token"),
+      certificatePem = config.requiredString("certificatePem"),
+      relayUrl = config.requiredString("relayUrl"),
+      allowInstall = config.getBoolean("allowInstall"),
+      readPackage = {
+        reactApplicationContext.assets.open("bespok3d/helix-push.b3").use { it.readBytes() }
+      },
+    )
   }
 
   /** Reads which touchscreen UI the locally installed HelixScreen plugin selected. */
@@ -115,6 +137,7 @@ class Bespok3dModule(reactContext: ReactApplicationContext) :
             putString("version", plugin.version)
             putString("tagline", plugin.tagline)
             putString("category", plugin.category)
+            putString("unavailableReason", plugin.unavailableReason)
             putArray("dependencies", Arguments.fromList(plugin.dependencies))
             putArray("config", Arguments.createArray().apply {
               plugin.config.forEach { field ->

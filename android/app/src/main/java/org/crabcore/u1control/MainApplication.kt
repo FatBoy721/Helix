@@ -12,8 +12,12 @@ import com.facebook.react.ReactHost
 import com.facebook.react.common.ReleaseLevel
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint
 import com.facebook.react.defaults.DefaultReactNativeHost
+import com.facebook.react.modules.network.OkHttpClientProvider
 import org.crabcore.u1control.bambu.BambuMqttPackage
 import org.crabcore.u1control.bespok3d.Bespok3dPackage
+import org.crabcore.u1control.moonraker.MoonrakerCredentials
+import org.crabcore.u1control.moonraker.MoonrakerCredentialsPackage
+import org.crabcore.u1control.notifications.PrintProgressPackage
 import org.crabcore.u1control.slicing.HelixSlicerPackage
 
 import expo.modules.ApplicationLifecycleDispatcher
@@ -30,6 +34,8 @@ class MainApplication : Application(), ReactApplication {
               add(HelixSlicerPackage())
               add(BambuMqttPackage())
               add(Bespok3dPackage())
+              add(PrintProgressPackage())
+              add(MoonrakerCredentialsPackage())
             }
 
           override fun getJSMainModuleName(): String = ".expo/.virtual-metro-entry"
@@ -45,6 +51,9 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    OkHttpClientProvider.setOkHttpClientFactory {
+      MoonrakerCredentials.protect(OkHttpClientProvider.createClientBuilder(this)).build()
+    }
     DefaultNewArchitectureEntryPoint.releaseLevel = try {
       ReleaseLevel.valueOf(BuildConfig.REACT_NATIVE_RELEASE_LEVEL.uppercase())
     } catch (e: IllegalArgumentException) {

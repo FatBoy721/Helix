@@ -211,9 +211,7 @@ async function probePrinter(ip: string, signal?: AbortSignal): Promise<Discovere
   const product = match.payload?.result?.system_info?.product_info ?? {};
   const moonrakerUrl = match.baseUrl;
 
-  // product_info is a PAXX extension. Everything else identifies itself through
-  // printer/info's hostname, so both are needed before choosing a profile.
-  const [webcamPayload, infoPayload] = await Promise.all([
+  const [webcamPayload, infoPayload, objectPayload] = await Promise.all([
     fetchJson<{ result?: WebcamListResult }>(
       `${moonrakerUrl}/server/webcams/list`,
       DETAILS_TIMEOUT_MS,
@@ -221,6 +219,11 @@ async function probePrinter(ip: string, signal?: AbortSignal): Promise<Discovere
     ),
     fetchJson<{ result?: PrinterInfoResult }>(
       `${moonrakerUrl}/printer/info`,
+      DETAILS_TIMEOUT_MS,
+      signal
+    ),
+    product.machine_type || product.serial_number ? null : fetchJson<{ result?: { objects?: unknown } }>(
+      `${moonrakerUrl}/printer/objects/list`,
       DETAILS_TIMEOUT_MS,
       signal
     ),
@@ -232,6 +235,7 @@ async function probePrinter(ip: string, signal?: AbortSignal): Promise<Discovere
     serial: stringValue(product.serial_number),
     deviceName: stringValue(product.device_name),
     hostname,
+    objects: Array.isArray(objectPayload?.result?.objects) ? objectPayload.result.objects : undefined,
   });
   const profile = printerProfile(kind);
   const camera = choosePrintCamera(webcamPayload?.result?.webcams ?? [], ip);

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const ts = require('typescript');
 
 // Repo root, resolved off this script's own location rather than the working
@@ -33,6 +34,8 @@ const {
   buildSettingsSavePatch,
   hasDraftChanges,
 } = require(path.join('..', 'services', 'settingsDraft.ts'));
+const { dashboardPrintCamera } = require('../services/dashboardCamera.ts');
+const { buildH264PlayerHtml } = require('../components/h264Player.ts');
 const {
   bespok3dCredentialStorageKey,
   createEnrolledBespok3dCredentialRecord,
@@ -62,6 +65,8 @@ const {
   smoothRemainingEstimate,
 } = require(path.join('..', 'services', 'printEta.ts'));
 const {
+  detectU1PushTransport,
+  hasConfiguredNotifiers,
   historyFailureMessage,
   terminalPrintStateForHistory,
   withQueryParameter,
@@ -72,6 +77,9 @@ const {
   inputTemperatureToCelsius,
   normalizeTemperatureUnit,
 } = require(path.join('..', 'services', 'temperature.ts'));
+const { buildTimelapseClips, selectTimelapseRoot } = require(
+  path.join('..', 'services', 'timelapses.ts')
+);
 const {
   cacheBustUrl,
   cameraSnapshotFileName,
@@ -81,6 +89,7 @@ const {
   findPandaBreathTemperatureSource,
 } = require(path.join('..', 'services', 'chamberTemperature.ts'));
 const {
+  api,
   buildAiMonitoringCommand,
   buildManualFilamentSlotCommand,
   fileUrl,
@@ -122,6 +131,19 @@ function test(name, fn) {
     console.error(`FAIL ${name}`);
     throw error;
   }
+}
+
+let pendingTests = Promise.resolve();
+function testAsync(name, fn) {
+  pendingTests = pendingTests.then(async () => {
+    try {
+      await fn();
+      console.log(`PASS ${name}`);
+    } catch (error) {
+      console.error(`FAIL ${name}`, error);
+      process.exitCode = 1;
+    }
+  });
 }
 
 test('normalizes invalid macro display to show all', () => {
@@ -607,6 +629,9 @@ test('chooses visible printer URL from connection mode', () => {
     printerConnectionUrl({ url: '192.168.1.17', tailscaleUrl: '100.115.155.101', connectionMode: 'auto' }),
     'http://192.168.1.17:7125'
   );
+  assert.equal(printerConnectionUrl({ ...printer, connectionMode: 'auto' }, printer.tailscaleUrl), printer.tailscaleUrl);
+  assert.equal(printerConnectionUrl({ ...printer, connectionMode: 'auto' }, 'http://192.168.1.18:7125'), printer.url);
+  assert.equal(printerConnectionUrl({ ...printer, connectionMode: 'lan' }, printer.tailscaleUrl), printer.url);
 });
 
 test('validates required URLs for each printer connection mode', () => {
@@ -652,6 +677,21 @@ test('finds Panda Breath as its own temperature source', () => {
   assert.equal(source.label, 'Panda Breath');
   assert.equal(source.data.temperature, 48);
   assert.equal(source.data.target, 50);
+});
+
+test('uses the advertised U1 print camera when Helix still has the default stream', () => {
+  const base = 'http://192.168.1.17';
+  const screen = { name: 'GUI', enabled: true, stream_url: '/screen/' };
+  const disabled = { name: 'Old Camera', enabled: false, stream_url: '/webcam/old' };
+  const camera = { name: 'Built-in', enabled: true, stream_url: '/webcam/stream', snapshot_url: '/webcam/still' };
+  const webcams = [screen, disabled, camera];
+
+  assert.deepEqual(dashboardPrintCamera('snapmaker-u1', '/webcam/webrtc', base, webcams), {
+    url: base + camera.stream_url,
+    snapshotUrl: base + camera.snapshot_url,
+  });
+  assert.equal(dashboardPrintCamera('snapmaker-u1', '/webcam/webrtc', base, [screen, disabled]).url, base + '/webcam/webrtc');
+  assert.equal(dashboardPrintCamera('snapmaker-u1', '/webcam/custom', base, webcams).url, base + '/webcam/custom');
 });
 
 test('resolves camera paths against active printer host on port 80', () => {
@@ -748,7 +788,120 @@ test('slicer offers AI Monitoring with the promised behavior and applies it befo
   assert.match(settingsScreen, /updatePosition\(event\.nativeEvent\.pageX\)/);
   assert.match(nativeSlicer, /setAiDetectionSensitivity\?\.\(value\)/);
   assert.match(settingsHook, /setNativeAiDetectionSensitivity\(migrated\.aiDetectionSensitivity\)/);
-  assert.match(settingsHook, /setNativeAiDetectionSensitivity\(next\.aiDetectionSensitivity\)/);
+  assert.match(settingsHook, /setNativeAiDetectionSensitivity\(current\.aiDetectionSensitivity\)/);
+});
+
+testAsync('Spoolman setup uses the firmware integration and reads back the server', async () => {
+  const nativePath = require.resolve('../services/bespok3d.ts');
+  const securePath = require.resolve('../services/bespok3dSecureStore.ts');
+  const setupPath = require.resolve('../services/spoolmanSetup.ts');
+  const originalFetch = global.fetch;
+  const calls = [];
+  const auth = {
+    status: 'paired',
+    identity: 'test',
+    token: 'test',
+    certificatePem: 'test',
+    certificateSha256: 'test',
+  };
+  let effective;
+  require.cache[nativePath] = { exports: {
+    configureBespok3dSpoolman: async (base, credentials, server) => {
+      assert.equal(base, 'http://printer:7125');
+      assert.equal(credentials, auth);
+      calls.push('bespok3d');
+      effective = server;
+    },
+  } };
+  require.cache[securePath] = { exports: { readBespok3dCredentialRecord: async () => auth } };
+  try {
+    const { configurePrinterSpoolman } = require(setupPath);
+    const base = 'http://printer:7125';
+    const server = 'http://spoolman:7912';
+    for (const firmware of ['stock', 'bespok3d', 'spoollink']) {
+      effective = firmware === 'spoollink' ? 'http://old:7912' : undefined;
+      calls.length = 0;
+      const owner = firmware === 'bespok3d'
+        ? 'bespok3d/moonraker/spoolman.cfg'
+        : 'extended/moonraker/spoollink.cfg';
+      global.fetch = async (input, options) => {
+        const url = new URL(input);
+        const result = (value) => Response.json({ result: value });
+        if (url.pathname === '/server/config') {
+          return result({
+            config: { spoolman: effective && { server: effective }, spoollink: firmware === 'spoollink' ? {} : undefined },
+            files: firmware === 'stock' ? [] : [{ filename: owner, sections: ['spoolman'] }],
+          });
+        }
+        if (url.pathname === '/printer/objects/query') {
+          return result({ status: { print_stats: { state: 'standby' }, idle_timeout: { state: 'Idle' } } });
+        }
+        if (url.pathname === '/server/files/config/moonraker.conf') {
+          return new Response(firmware === 'stock' ? '[server]' : '[include extended/moonraker/*.cfg]');
+        }
+        if (url.href === 'http://printer/firmware-config/api/settings') {
+          return Response.json({ snapmaker_components: { items: [{
+            id: 'spoolman', current: 'force_generic',
+            options: { force_generic: { inputs: [{ name: 'SPOOLMAN_URL' }] } },
+          }] } });
+        }
+        if (url.href === 'http://printer/firmware-config/api/settings/spoolman/force_generic') {
+          assert.equal(options.method, 'POST');
+          assert.deepEqual(JSON.parse(options.body), { SPOOLMAN_URL: server });
+          calls.push('spoollink');
+          effective = server;
+          return new Response('SUCCESS: Setting updated successfully');
+        }
+        throw new Error(`Unexpected request to ${url}`);
+      };
+      if (firmware === 'stock') {
+        await assert.rejects(configurePrinterSpoolman(base, 'id', server), /Moonraker configuration/);
+        assert.deepEqual(calls, []);
+      } else {
+        assert.equal(await configurePrinterSpoolman(base, 'id', server), server);
+        assert.deepEqual(calls, [firmware]);
+      }
+    }
+  } finally {
+    global.fetch = originalFetch;
+    delete require.cache[nativePath];
+    delete require.cache[securePath];
+    delete require.cache[setupPath];
+  }
+});
+
+testAsync('manual filament writes use the stock setter when the RFID webhook is absent', async () => {
+  const originalFetch = global.fetch;
+  try {
+    for (const [status, response, writes] of [
+      [404, { error: { message: 'Not Found' } }, true],
+      [200, { result: { state: 'success' } }, true],
+      [200, { result: { state: 'error', message: 'RFID rejected' } }, false],
+      [401, { error: { message: 'Unauthorized' } }, false],
+      [500, { error: { message: 'Unavailable' } }, false],
+    ]) {
+      const calls = [];
+      global.fetch = async (url, options) => {
+        calls.push({ url: new URL(url), options });
+        return calls.length === 1
+          ? Response.json(response, { status })
+          : Response.json({ result: 'ok' });
+      };
+      const write = api.setFilamentSlot('http://printer:7125', 2, {});
+      if (writes) {
+        assert.equal(await write, 'ok');
+        assert.equal(calls[1].url.pathname, '/printer/gcode/script');
+        assert.match(calls[1].url.searchParams.get('script'), /CONFIG_EXTRUDER=2 .*FORCE=1/);
+      } else {
+        await assert.rejects(write);
+        assert.equal(calls.length, 1);
+      }
+      assert.equal(calls[0].url.pathname, '/printer/filament_detect/set');
+      assert.deepEqual(JSON.parse(calls[0].options.body), { channel: 2, info: {} });
+    }
+  } finally {
+    global.fetch = originalFetch;
+  }
 });
 
 test('buildManualFilamentSlotCommand rejects out-of-range and non-integer channels', () => {
@@ -1090,6 +1243,55 @@ test('normalizes Moonraker history terminal states and failure messages', () => 
   assert.equal(historyFailureMessage({ error_message: ' Heater failed ' }), 'Heater failed');
 });
 
+test('detects active U1 notifier includes and ignores commented ones', () => {
+  assert.equal(detectU1PushTransport('[server]\r\n[include extended/moonraker/*.cfg]\r\n'), 'paxx');
+  assert.equal(detectU1PushTransport('#[include extended/moonraker/*.cfg]\n[include bespok3d/moonraker/*.cfg]'), 'bespok3d');
+  assert.equal(detectU1PushTransport('[include bespok3d/moonraker/main.cfg]'), 'bespok3d');
+  assert.equal(detectU1PushTransport('[include extended/moonraker/*.cfg]\n[include bespok3d/moonraker/main.cfg]'), 'bespok3d');
+  assert.equal(detectU1PushTransport('#[include bespok3d/moonraker/*.cfg]'), null);
+});
+
+test('Firebase setup only verifies notifiers loaded with the expected destination and event', () => {
+  const expected = [
+    { name: 'helix_complete', url: 'jsons://relay/hook?-event=complete', events: ['complete'] },
+    { name: 'helix_paused', url: 'jsons://relay/hook?-event=paused', events: ['paused'] },
+  ];
+  assert.equal(hasConfiguredNotifiers(undefined, expected), false);
+  assert.equal(hasConfiguredNotifiers(expected.slice(1), expected), false);
+  assert.equal(hasConfiguredNotifiers([expected[0], { ...expected[1], url: 'jsons://relay/old' }], expected), false);
+  assert.equal(hasConfiguredNotifiers([expected[0], { ...expected[1], events: ['error'] }], expected), false);
+  assert.equal(hasConfiguredNotifiers([...expected].reverse(), expected), true);
+});
+
+test('chooses the advertised PAXX or stock U1 timelapse file root', () => {
+  const timelapse = { name: 'timelapse' };
+  const camera = { name: 'camera' };
+  const gcodes = { name: 'gcodes' };
+  assert.equal(selectTimelapseRoot([camera, timelapse]), 'timelapse');
+  assert.equal(selectTimelapseRoot([timelapse]), 'timelapse');
+  assert.equal(selectTimelapseRoot([gcodes, camera]), 'camera');
+  assert.equal(selectTimelapseRoot([gcodes]), null);
+});
+
+test('uses the selected root for clip and poster URLs and ignores camera stills', () => {
+  const base = 'http://printer:7125';
+  const files = [
+    { path: 'Pikachu.mp4', modified: 8, size: 10 },
+    { path: 'Pikachu_cover.jpg', modified: 8, size: 2 },
+    { path: 'folder/Another Pikachu.mp4', modified: 9, size: 12 },
+    { path: 'folder/Another Pikachu.jpg', modified: 9, size: 3 },
+    { path: 'monitor.jpg', modified: 10, size: 1 },
+  ];
+  for (const root of ['timelapse', 'camera']) {
+    const [newest, oldest, ...remaining] = buildTimelapseClips(base, root, files);
+    assert.equal(remaining.length, 0);
+    assert.equal(newest.name, 'Another Pikachu');
+    assert.equal(newest.videoUrl, `${base}/server/files/${root}/folder/Another%20Pikachu.mp4`);
+    assert.equal(newest.posterUrl, `${base}/server/files/${root}/folder/Another%20Pikachu.jpg`);
+    assert.equal(oldest.posterUrl, `${base}/server/files/${root}/Pikachu_cover.jpg`);
+  }
+});
+
 test('appends webhook query parameters without breaking existing queries', () => {
   assert.equal(
     withQueryParameter('https://example.com/hook', 'event', 'complete'),
@@ -1230,6 +1432,11 @@ test('U1 camera streams H.264 with a bounded MJPEG and snapshot fallback', () =>
   assert.match(source, /LIVE_PREVIEW_TIMEOUT_MS = \d/);
   assert.match(source, /setSnapshotFallbackKey\(playerKey\)/);
   assert.match(source, /\|\| useSnapshotFallback/);
+  assert.match(source, /if \(h264Url\) setH264FailedKey\(playerKey\);\s*else setSnapshotFallbackKey\(playerKey\)/);
+  assert.match(source, /onError=\{\(\) => setUnavailablePreviewUri\(previewUri\)\}/);
+  assert.match(source, /visible=\{uri === displayedUri\}[\s\S]*onLoad=\{\(\) => finishFrame\(uri, true\)\}/);
+  assert.match(source, /fadeDuration=\{0\}/);
+  assert.match(source, /next\.onload = function \(\) \{[\s\S]*img\.replaceWith\(next\)/);
 
   // Muxer details that silently broke playback once each.
   // Without the skip, 00 00 00 01 matches the 4-byte pattern at i and the
@@ -1249,6 +1456,33 @@ test('U1 camera streams H.264 with a bounded MJPEG and snapshot fallback', () =>
   assert.match(transport, /key={`moonraker:\$\{printer\?\.id \?\? 'none'\}`}/);
 });
 
+test('H.264 keeps the preview until a video frame is presented', () => {
+  const script = buildH264PlayerHtml('http://printer/webcam/stream.h264', 'ready', 'failed')
+    .match(/<script>([\s\S]+)<\/script>/)[1];
+  for (const supportsFrameCallback of [true, false]) {
+    const messages = [];
+    const handlers = {};
+    const video = {
+      addEventListener: (event, handler) => { handlers[event] = handler; },
+      ...(supportsFrameCallback && {
+        requestVideoFrameCallback: (handler) => { handlers.frame = handler; },
+      }),
+    };
+    vm.runInNewContext(script, {
+      AbortController,
+      MediaSource: class { addEventListener() {} },
+      URL: { createObjectURL: () => 'blob:camera' },
+      document: { getElementById: () => video },
+      window: { MediaSource: true, ReactNativeWebView: { postMessage: (event) => messages.push(event) }, addEventListener() {} },
+    });
+    assert.deepEqual(messages, []);
+    const present = supportsFrameCallback ? handlers.frame : handlers.loadeddata;
+    present();
+    present();
+    assert.deepEqual(messages, ['ready']);
+  }
+});
+
 test('AD5X dashboard prefers Moonraker advertised camera endpoints', () => {
   const source = fs.readFileSync(
     path.join(REPO_ROOT, 'hooks', 'useDashboardModel.ts'),
@@ -1258,8 +1492,10 @@ test('AD5X dashboard prefers Moonraker advertised camera endpoints', () => {
     path.join(REPO_ROOT, 'hooks', 'useMoonraker.tsx'),
     'utf8'
   );
-  assert.match(source, /activePrinter\?\.kind === 'flashforge-ad5x'/);
-  assert.match(source, /advertised && preferAdvertised/);
+  const base = 'http://192.168.1.83:7125';
+  const webcam = { name: 'AD5X', enabled: true, stream_url: '/webcam/?action=stream' };
+  assert.equal(dashboardPrintCamera('flashforge-ad5x', '/webcam/old', base, [webcam]).url, 'http://192.168.1.83/webcam/?action=stream');
+  assert.match(source, /dashboardPrintCamera\(activePrinter\?\.kind/);
   assert.match(source, /proxyUrl \|\| activeUrl/);
   assert.match(transport, /const primary = normalizeMoonrakerUrl\(activePrinter\.url/);
   assert.match(transport, /const tailscale = helixdRemoteMoonrakerUrl\(tailscaleProxy\)/);
@@ -1320,6 +1556,13 @@ test('falls back to the generic Klipper profile for unknown machines', () => {
   assert.equal(detectPrinterKind({}), 'generic-klipper');
   assert.equal(detectPrinterKind({ hostname: 'voron' }), 'generic-klipper');
   assert.equal(DEFAULT_PRINTER_KIND, 'generic-klipper');
+});
+
+test('detects the stock U1 and Bespok3d from Snapmaker Klipper objects', () => {
+  assert.equal(detectPrinterKind({
+    objects: ['print_stats', 'machine_state_manager', 'print_task_config'],
+  }), 'snapmaker-u1');
+  assert.equal(detectPrinterKind({ objects: ['print_task_config'] }), 'generic-klipper');
 });
 
 test('U1 identity wins over an unrelated hostname', () => {
@@ -2977,6 +3220,13 @@ test('Bespok3d enrollment credentials fail closed and stay scoped to one printer
   assert.equal(enrolled.status, 'enrolled');
   assert.equal(enrolled.daemonVersion, '0.12.24');
   assert.equal(enrolled.completedSteps, undefined);
+
+  const { sshHostKeySha256, jinniVersion, ...access } = enrolled;
+  const pending = { ...access, status: 'pending' };
+  assert.deepEqual(normalizeBespok3dCredentialRecord(pending), pending);
+  assert.equal(normalizeBespok3dCredentialRecord({ ...pending, status: 'paired' }), null);
+  const paired = { ...pending, status: 'paired', printerUuid: 'printer-uuid' };
+  assert.deepEqual(normalizeBespok3dCredentialRecord(paired), paired);
 });
 
 test('Bespok3d enrollment lives under Tools, stays U1-only, and saves before mutation', () => {
