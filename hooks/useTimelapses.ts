@@ -1,26 +1,6 @@
-// Timelapse clips — the printer's timelapse root, zipped back together.
-//
-// Moonraker's timelapse plugin writes <name>.mp4 alongside a <name>.jpg poster
-// frame in the same root, so a flat file list has to be paired up before it can
-// be rendered. Extracted from the old TimelapseView so the panel deals only in
-// presentation, matching useFileLibrary and usePrintHistory.
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, fileUrl, type FileEntry } from '../services/moonraker';
-
-const VIDEO = /\.(mp4|mkv|webm)$/i;
-const POSTER = /\.jpe?g$/i;
-
-export interface TimelapseClip {
-  /** Path within the timelapse root, e.g. "dragon_2026-07-28.mp4". */
-  path: string;
-  /** Leaf name without the extension. */
-  name: string;
-  size: number;
-  modified: number;
-  videoUrl: string;
-  /** null when the plugin never wrote a poster frame for this clip. */
-  posterUrl: string | null;
-}
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../services/moonraker';
+import { buildTimelapseClips, selectTimelapseRoot, type TimelapseClip } from '../services/timelapses';
 
 export interface TimelapseLibrary {
   clips: TimelapseClip[];
@@ -31,10 +11,6 @@ export interface TimelapseLibrary {
   refresh: () => void;
 }
 
-function stem(path: string): string {
-  return (path.split('/').pop() ?? path).replace(/\.\w+$/, '');
-}
-
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '--';
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
@@ -43,46 +19,50 @@ export function formatBytes(bytes: number): string {
 }
 
 export function useTimelapses(base: string, connected: boolean): TimelapseLibrary {
-  const [files, setFiles] = useState<FileEntry[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [library, setLibrary] = useState({
+    base: '',
+    clips: [] as TimelapseClip[],
+    loading: false,
+    error: '',
+  });
+  const requestId = useRef(0);
 
   const refresh = useCallback(() => {
-    if (!base) return;
-    setLoading(true);
-    api
-      .listFilesRoot(base, 'timelapse')
-      .then((list) => {
-        setFiles(Array.isArray(list) ? list : []);
-        setError('');
-      })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setLoading(false));
-  }, [base]);
+    if (!base || !connected) return;
+    const id = ++requestId.current;
+    setLibrary((previous) => ({
+      base,
+      clips: previous.base === base ? previous.clips : [],
+      loading: true,
+      error: '',
+    }));
+    void (async () => {
+      try {
+        const roots = await api.listFileRoots(base);
+        if (requestId.current !== id) return;
+        const root = selectTimelapseRoot(roots);
+        const files = root ? await api.listFilesRoot(base, root) : [];
+        if (requestId.current !== id) return;
+        const clips = root && Array.isArray(files) ? buildTimelapseClips(base, root, files) : [];
+        setLibrary({ base, clips, loading: false, error: '' });
+      } catch (reason) {
+        if (requestId.current !== id) return;
+        const error = reason instanceof Error ? reason.message : String(reason);
+        setLibrary((previous) => ({ ...previous, loading: false, error }));
+      }
+    })();
+  }, [base, connected]);
 
   useEffect(() => {
-    if (connected) refresh();
-  }, [connected, refresh]);
+    refresh();
+    return () => { requestId.current += 1; };
+  }, [refresh]);
 
-  const clips = useMemo<TimelapseClip[]>(() => {
-    const posters = new Set(files.filter((f) => POSTER.test(f.path)).map((f) => f.path));
-    return files
-      .filter((f) => VIDEO.test(f.path))
-      .sort((a, b) => b.modified - a.modified)
-      .map((video) => {
-        const poster = video.path.replace(/\.\w+$/, '.jpg');
-        return {
-          path: video.path,
-          name: stem(video.path),
-          size: video.size,
-          modified: video.modified,
-          videoUrl: fileUrl(base, 'timelapse', video.path),
-          posterUrl: posters.has(poster) ? fileUrl(base, 'timelapse', poster) : null,
-        };
-      });
-  }, [base, files]);
-
-  const totalBytes = useMemo(() => clips.reduce((sum, c) => sum + c.size, 0), [clips]);
+  const isCurrent = library.base === base;
+  const clips = isCurrent ? library.clips : [];
+  const loading = connected && isCurrent && library.loading;
+  const error = isCurrent ? library.error : '';
+  const totalBytes = clips.reduce((sum, c) => sum + c.size, 0);
 
   return { clips, loading, error, totalBytes, refresh };
 }

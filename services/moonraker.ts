@@ -482,6 +482,8 @@ export const api = {
 
   listFiles: (base: string) => request<FileEntry[]>(base, '/server/files/list?root=gcodes'),
 
+  listFileRoots: (base: string) => request<{ name: string }[]>(base, '/server/files/roots'),
+
   listFilesRoot: (base: string, root: string) =>
     request<FileEntry[]>(base, `/server/files/list?root=${encodeURIComponent(root)}`),
 

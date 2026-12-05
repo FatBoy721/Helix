@@ -73,6 +73,9 @@ const {
   inputTemperatureToCelsius,
   normalizeTemperatureUnit,
 } = require(path.join('..', 'services', 'temperature.ts'));
+const { buildTimelapseClips, selectTimelapseRoot } = require(
+  path.join('..', 'services', 'timelapses.ts')
+);
 const {
   cacheBustUrl,
   cameraSnapshotFileName,
@@ -1096,6 +1099,35 @@ test('detects active U1 notifier includes and ignores commented ones', () => {
   assert.equal(detectU1PushTransport('#[include extended/moonraker/*.cfg]\n[include bespok3d/moonraker/*.cfg]'), 'bespok3d');
   assert.equal(detectU1PushTransport('[include bespok3d/moonraker/main.cfg]'), 'bespok3d');
   assert.equal(detectU1PushTransport('#[include bespok3d/moonraker/*.cfg]'), null);
+});
+
+test('chooses the advertised PAXX or stock U1 timelapse file root', () => {
+  const timelapse = { name: 'timelapse' };
+  const camera = { name: 'camera' };
+  const gcodes = { name: 'gcodes' };
+  assert.equal(selectTimelapseRoot([camera, timelapse]), 'timelapse');
+  assert.equal(selectTimelapseRoot([timelapse]), 'timelapse');
+  assert.equal(selectTimelapseRoot([gcodes, camera]), 'camera');
+  assert.equal(selectTimelapseRoot([gcodes]), null);
+});
+
+test('uses the selected root for clip and poster URLs and ignores camera stills', () => {
+  const base = 'http://printer:7125';
+  const files = [
+    { path: 'Pikachu.mp4', modified: 8, size: 10 },
+    { path: 'Pikachu_cover.jpg', modified: 8, size: 2 },
+    { path: 'folder/Another Pikachu.mp4', modified: 9, size: 12 },
+    { path: 'folder/Another Pikachu.jpg', modified: 9, size: 3 },
+    { path: 'monitor.jpg', modified: 10, size: 1 },
+  ];
+  for (const root of ['timelapse', 'camera']) {
+    const [newest, oldest, ...remaining] = buildTimelapseClips(base, root, files);
+    assert.equal(remaining.length, 0);
+    assert.equal(newest.name, 'Another Pikachu');
+    assert.equal(newest.videoUrl, `${base}/server/files/${root}/folder/Another%20Pikachu.mp4`);
+    assert.equal(newest.posterUrl, `${base}/server/files/${root}/folder/Another%20Pikachu.jpg`);
+    assert.equal(oldest.posterUrl, `${base}/server/files/${root}/Pikachu_cover.jpg`);
+  }
 });
 
 test('appends webhook query parameters without breaking existing queries', () => {

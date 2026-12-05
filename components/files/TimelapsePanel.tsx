@@ -29,8 +29,8 @@ import { t } from '../../services/i18n';
 import {
   formatBytes,
   useTimelapses,
-  type TimelapseClip,
 } from '../../hooks/useTimelapses';
+import type { TimelapseClip } from '../../services/timelapses';
 
 const PAGE = 16;
 
