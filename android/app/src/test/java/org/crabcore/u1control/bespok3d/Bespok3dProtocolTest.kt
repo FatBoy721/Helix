@@ -105,7 +105,7 @@ class Bespok3dProtocolTest {
           {
             "name":"camera-hw-accel","title":"Camera HW Accel","version":"0.1.10",
             "tagline":"Fast camera","category":"camera",
-            "download_url":"https://api.github.com/repos/Bespok3d/u1-hw-camera/releases/assets/42",
+            "download_url":"https://github.com/Bespok3d/u1-hw-camera/releases/download/plugin-camera-hw-accel-v0.1.10/camera-hw-accel-0.1.10.b3",
             "deps":["moonraker-auth"],
             "config":[{
               "key":"WEBRTC_ENABLED","label":"WebRTC stream","type":"toggle",
@@ -126,7 +126,14 @@ class Bespok3dProtocolTest {
     assertEquals(listOf("camera-hw-accel", "moonraker-auth"), catalog.plugins.map { it.id })
     assertEquals(mapOf("moonraker-auth" to "0.1.1"), catalog.installed)
     val camera = catalog.plugins.first()
-    assertEquals("Bespok3d/u1-hw-camera", camera.repository)
+    assertEquals(
+      "https://github.com/Bespok3d/u1-hw-camera/releases/download/plugin-camera-hw-accel-v0.1.10/camera-hw-accel-0.1.10.b3",
+      camera.downloadUrl,
+    )
+    assertEquals(
+      "https://api.github.com/repos/Bespok3d/moonraker-auth/releases/assets/43",
+      catalog.plugins.last().downloadUrl,
+    )
     assertEquals(listOf("moonraker-auth"), camera.dependencies)
     assertEquals("1", camera.config.single().defaultValue)
     assertEquals("1", camera.config.single().onValue)
@@ -147,24 +154,32 @@ class Bespok3dProtocolTest {
   }
 
   @Test
-  fun acceptsOnlyTheExactReleaseAssetForTheCatalogIdentity() {
-    val plugin = Bespok3dPlugin(
-      "camera-hw-accel", "Camera", "0.1.10", "", "camera",
-      "Bespok3d/u1-hw-camera", emptyList(), emptyList(),
-    )
-    val expected = "https://github.com/Bespok3d/u1-hw-camera/releases/download/camera-hw-accel-v0.1.10/camera-hw-accel-0.1.10.b3"
+  fun usesTheCatalogAssetNameAndRejectsOtherDownloadSources() {
+    fun pluginUrl(url: String): String = Bespok3dProtocol.parsePluginCatalog(
+      """{
+        "schema_version":1,
+        "publisher":"679939555819fb5f6423dc68c4388e76bfa9b4e0",
+        "plugins":[{"name":"example","version":"0.4.2","download_url":"$url"}]
+      }""",
+      "{}",
+    ).plugins.single().downloadUrl
+
+    val url = "https://github.com/Bespok3d/example/releases/download/v0.4.2/example-bespok3d-0.4.2-signed.b3"
+    assertEquals(url, pluginUrl(url))
     assertEquals(
-      expected,
-      Bespok3dProtocol.parseReleaseAssetUrl(
-        """[{"assets":[{"name":"camera-hw-accel-0.1.10.b3","browser_download_url":"$expected"}]}]""",
-        plugin,
-      ),
+      "https://api.github.com/repos/example-owner/example_plugin/releases/assets/42",
+      pluginUrl("https://api.github.com/repos/example-owner/example_plugin/releases/assets/42"),
     )
-    assertThrows(IllegalArgumentException::class.java) {
-      Bespok3dProtocol.parseReleaseAssetUrl(
-        """[{"assets":[{"name":"camera-hw-accel-0.1.10.b3","browser_download_url":"https://evil.example/package.b3"}]}]""",
-        plugin,
-      )
+    for (invalid in listOf(
+      url.replace("https:", "http:"),
+      url.replace("github.com", "github.com.evil.example"),
+      url.replace("github.com", "github.com@evil.example"),
+      url.replace("/v0.4.2/", "/../"),
+      url.replace(".b3", ".zip"),
+      "$url?next=https://evil.example",
+      "https://api.github.com/repos/example-owner/example_plugin/releases/assets/latest",
+    )) {
+      assertThrows(IllegalArgumentException::class.java) { pluginUrl(invalid) }
     }
   }
 

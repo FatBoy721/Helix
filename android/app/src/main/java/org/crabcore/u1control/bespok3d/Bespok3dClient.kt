@@ -52,7 +52,7 @@ data class Bespok3dPlugin(
   val version: String,
   val tagline: String,
   val category: String,
-  val repository: String,
+  val downloadUrl: String,
   val dependencies: List<String>,
   val config: List<Bespok3dPluginConfigField>,
 )
@@ -167,7 +167,10 @@ object Bespok3dProtocol {
         val id = plugin.requiredPluginId("name")
         if (id.startsWith("bespok3d-daemon") || id.startsWith("bespok3d-jinni-")) continue
         val version = plugin.requiredVersion("version")
-        val repository = repositoryFromDownloadUrl(plugin.getString("download_url"))
+        val downloadUrl = plugin.getString("download_url")
+        require(DOWNLOAD_API.matches(downloadUrl) || DOWNLOAD_RELEASE.matches(downloadUrl)) {
+          "Bespok3d plugin $id has an unsupported download source"
+        }
         val dependencies = plugin.optJSONArray("deps").strings().onEach(::validatePluginId)
         val configJson = plugin.optJSONArray("config") ?: JSONArray()
         val config = buildList {
@@ -201,7 +204,7 @@ object Bespok3dProtocol {
             version = version,
             tagline = plugin.optString("tagline").take(500),
             category = plugin.optString("category", "other").take(64),
-            repository = repository,
+            downloadUrl = downloadUrl,
             dependencies = dependencies,
             config = config,
           ),
@@ -232,23 +235,6 @@ object Bespok3dProtocol {
     }
     selectedIds.distinct().forEach { pluginId -> visit(pluginId, true) }
     return ordered
-  }
-
-  fun parseReleaseAssetUrl(body: String, plugin: Bespok3dPlugin): String {
-    val expectedName = "${plugin.id}-${plugin.version}.b3"
-    val releases = JSONArray(body)
-    for (releaseIndex in 0 until releases.length()) {
-      val assets = releases.getJSONObject(releaseIndex).optJSONArray("assets") ?: continue
-      for (assetIndex in 0 until assets.length()) {
-        val asset = assets.getJSONObject(assetIndex)
-        if (asset.optString("name") != expectedName) continue
-        val url = asset.optString("browser_download_url")
-        require(url.startsWith("https://github.com/${plugin.repository}/releases/download/") &&
-          url.endsWith("/$expectedName")) { "Bespok3d release returned an unsafe package URL" }
-        return url
-      }
-    }
-    throw IllegalArgumentException("Bespok3d release package is unavailable for ${plugin.id} ${plugin.version}")
   }
 
   fun parseInstallResult(body: String): Bespok3dPluginInstallResult {
@@ -343,12 +329,6 @@ object Bespok3dProtocol {
   private fun JSONObject.requiredVersion(key: String): String =
     getString(key).also { require(VERSION.matches(it)) { "Bespok3d plugin version is invalid" } }
 
-  private fun repositoryFromDownloadUrl(value: String): String {
-    val match = DOWNLOAD_API.matchEntire(value)
-      ?: throw IllegalArgumentException("Bespok3d plugin has an unsupported download source")
-    return "${match.groupValues[1]}/${match.groupValues[2]}"
-  }
-
   private fun validatePluginId(id: String) {
     require(PLUGIN_ID.matches(id)) { "Bespok3d plugin id is invalid" }
   }
@@ -374,7 +354,11 @@ object Bespok3dProtocol {
   private val PLUGIN_ID = Regex("^[a-z0-9][a-z0-9-]{0,63}$")
   private val CONFIG_KEY = Regex("^[A-Z][A-Z0-9_]{0,63}$")
   private val VERSION = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
-  private val DOWNLOAD_API = Regex("^https://api\\.github\\.com/repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/releases/assets/[0-9]+$")
+  private const val GITHUB_REPO = "[A-Za-z0-9-]+/(?!\\.{1,2}/)[A-Za-z0-9_.-]+"
+  private val DOWNLOAD_API = Regex("https://api\\.github\\.com/repos/$GITHUB_REPO/releases/assets/[0-9]+")
+  private val DOWNLOAD_RELEASE = Regex(
+    "https://github\\.com/$GITHUB_REPO/releases/download/(?!\\.{1,2}/)[A-Za-z0-9._+-]+/[A-Za-z0-9._+-]+\\.b3",
+  )
 }
 
 /** HTTPS client for the certificate-pinned daemon and signature-pinned official plugin catalog. */
@@ -475,12 +459,9 @@ class Bespok3dClient {
       "Bespok3d config was supplied for an unselected plugin"
     }
     val packages = ordered.map { plugin ->
-      val releasesUrl = "https://api.github.com/repos/${plugin.repository}/releases?per_page=100"
-      val releases = download(releasesUrl, MAX_RELEASES_BYTES, "application/vnd.github+json")
-      val assetUrl = Bespok3dProtocol.parseReleaseAssetUrl(releases.toString(Charsets.UTF_8), plugin)
-      val bytes = download(assetUrl, MAX_PACKAGE_BYTES, "application/octet-stream")
+      val bytes = download(plugin.downloadUrl, MAX_PACKAGE_BYTES, "application/octet-stream")
       Bespok3dBootstrapPackages.verifyOfficialInstallPackage(bytes, plugin.id, plugin.version)
-      DownloadedPlugin(plugin, bytes, resolvedVars(plugin, requestedVars[plugin.id].orEmpty()))
+      DownloadedPlugin(plugin.id, bytes, resolvedVars(plugin, requestedVars[plugin.id].orEmpty()))
     }
     return uploadPackages(host, token, certificatePem, packages)
   }
@@ -509,13 +490,9 @@ class Bespok3dClient {
     val vars = mapOf(configKey to relayUrl)
     if (installed == null) {
       if (!allowInstall) return false
-      val plugin = Bespok3dPlugin(
-        id = "helix-push", title = "Helix Firebase notifications", version = "1.0.0",
-        tagline = "", category = "printing", repository = "", dependencies = emptyList(),
-        config = emptyList(),
-      )
-      val result = uploadPackages(host, token, certificatePem, listOf(DownloadedPlugin(plugin, readPackage(), vars)))
-      check(result.ok && result.installedIds == listOf(plugin.id)) {
+      val packageFile = DownloadedPlugin("helix-push", readPackage(), vars)
+      val result = uploadPackages(host, token, certificatePem, listOf(packageFile))
+      check(result.ok && result.installedIds == listOf(packageFile.pluginId)) {
         "Bespok3d could not install Helix Firebase notifications. Check the printer is idle and Bespok3d is up to date."
       }
     } else {
@@ -542,19 +519,9 @@ class Bespok3dClient {
     if (helixScreenState(host, token, certificatePem).installed) {
       return Bespok3dPluginInstallResult(true, listOf(identity.id), emptyMap())
     }
-    val plugin = Bespok3dPlugin(
-      id = identity.id,
-      title = "HelixScreen Touchscreen",
-      version = identity.version,
-      tagline = "",
-      category = "screen",
-      repository = "",
-      dependencies = emptyList(),
-      config = emptyList(),
-    )
     val result = uploadPackages(
       host, token, certificatePem,
-      listOf(DownloadedPlugin(plugin, bytes, mapOf("SCREEN_UI" to "snapmaker"))),
+      listOf(DownloadedPlugin(identity.id, bytes, mapOf("SCREEN_UI" to "snapmaker"))),
     )
     require(result.installedIds.all { it == identity.id }) {
       "Bespok3d reported the wrong installed plugin"
@@ -573,7 +540,7 @@ class Bespok3dClient {
   }
 
   private data class DownloadedPlugin(
-    val plugin: Bespok3dPlugin,
+    val pluginId: String,
     val bytes: ByteArray,
     val vars: Map<String, String>,
   )
@@ -626,14 +593,14 @@ class Bespok3dClient {
     packages.forEach { item ->
       output.write(
         ("--$boundary$newline" +
-          "Content-Disposition: form-data; name=\"files\"; filename=\"${item.plugin.id}.b3\"$newline" +
+          "Content-Disposition: form-data; name=\"files\"; filename=\"${item.pluginId}.b3\"$newline" +
           "Content-Type: application/octet-stream$newline$newline").toByteArray(StandardCharsets.US_ASCII),
       )
       output.write(item.bytes)
       output.write(newline.toByteArray(StandardCharsets.US_ASCII))
     }
     val vars = JSONObject()
-    packages.filter { it.vars.isNotEmpty() }.forEach { item -> vars.put(item.plugin.id, JSONObject(item.vars)) }
+    packages.filter { it.vars.isNotEmpty() }.forEach { item -> vars.put(item.pluginId, JSONObject(item.vars)) }
     output.write(
       ("--$boundary$newline" +
         "Content-Disposition: form-data; name=\"vars_json\"$newline$newline" +
@@ -794,7 +761,6 @@ class Bespok3dClient {
     const val MAX_CONFIG_VALUE_LENGTH = 2_048
     const val MAX_SIGNATURE_BYTES = 16 * 1024
     const val MAX_CATALOG_BYTES = 2 * 1024 * 1024
-    const val MAX_RELEASES_BYTES = 4 * 1024 * 1024
     const val MAX_PACKAGE_BYTES = 64 * 1024 * 1024
     const val MAX_BATCH_BYTES = 96 * 1024 * 1024
     const val CATALOG_URL = "https://raw.githubusercontent.com/Bespok3d/main-index/main/index.json"
