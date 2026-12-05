@@ -14,6 +14,7 @@ import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint
 import com.facebook.react.defaults.DefaultReactNativeHost
 import org.crabcore.u1control.bambu.BambuMqttPackage
 import org.crabcore.u1control.bespok3d.Bespok3dPackage
+import org.crabcore.u1control.notifications.PrintProgressPackage
 import org.crabcore.u1control.slicing.HelixSlicerPackage
 
 import expo.modules.ApplicationLifecycleDispatcher
@@ -30,6 +31,7 @@ class MainApplication : Application(), ReactApplication {
               add(HelixSlicerPackage())
               add(BambuMqttPackage())
               add(Bespok3dPackage())
+              add(PrintProgressPackage())
             }
 
           override fun getJSMainModuleName(): String = ".expo/.virtual-metro-entry"

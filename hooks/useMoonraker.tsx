@@ -26,6 +26,7 @@ import {
   type PromptBuildState,
 } from '../services/klipperPrompt';
 import { notifyEvent } from '../services/notifications';
+import { printProgress } from '../services/printProgress';
 import {
   historyFailureMessage,
   terminalPrintStateForHistory,
@@ -531,6 +532,39 @@ export function MoonrakerProvider({ children }: { children: React.ReactNode }) {
     if (tailscale && tailscale !== primary) urls.push(tailscale);
     return urls;
   }, []);
+
+  const progressPrinter = settings.printers.find((printer) => printer.id === settings.activePrinterId);
+  const progressPrinterId = settings.notifyOngoingPrint && settings.notificationMode !== 'off'
+    ? progressPrinter?.id || ''
+    : '';
+  const printState = status.print_stats?.state;
+  const progressFilename = status.print_stats?.filename || '';
+  const progressPrinterName = progressPrinter?.name || '';
+
+  useEffect(() => {
+    if (!loaded || !printProgress) return;
+    printProgress.stopUnlessTracking(progressPrinterId);
+  }, [loaded, progressPrinterId]);
+
+  useEffect(() => {
+    const nativeProgress = printProgress;
+    if (!loaded || !nativeProgress || !progressPrinterId || connection !== 'connected') return;
+    if (printState !== 'printing' && printState !== 'paused') return;
+    const start = () => {
+      const endpoints = getUrls();
+      if (endpoints.length) {
+        nativeProgress.start(progressPrinterId, progressPrinterName, progressFilename, endpoints);
+      }
+    };
+    if (AppState.currentState === 'active') start();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') start();
+    });
+    return () => subscription.remove();
+  }, [
+    activeUrl, connection, getUrls, loaded, printState, progressFilename, progressPrinterId,
+    progressPrinterName, settings.connectionMode, settings.primaryUrl, settings.tailscaleUrl,
+  ]);
 
   const connectRef = useRef<() => void>(() => {});
 

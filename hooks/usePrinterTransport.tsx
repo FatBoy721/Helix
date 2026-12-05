@@ -9,17 +9,22 @@
 // the subtree is the least error-prone way to guarantee that.
 // crabcore
 
-import React from 'react';
+import React, { useEffect } from 'react';
 
 import { BambuProvider } from './useBambu';
 import { MoonrakerProvider } from './useMoonraker';
 import { useSettings } from './useSettings';
+import { printProgress } from '../services/printProgress';
 
 export function PrinterProvider({ children }: { children: React.ReactNode }) {
   const { settings } = useSettings();
   const printer = settings.printers.find((p) => p.id === settings.activePrinterId);
+  const isBambu = printer?.kind === 'bambu-lan';
+  useEffect(() => {
+    if (isBambu) printProgress?.stopUnlessTracking('');
+  }, [isBambu]);
 
-  if (printer?.kind === 'bambu-lan') {
+  if (isBambu) {
     return <BambuProvider key={`bambu:${printer.id}`}>{children}</BambuProvider>;
   }
 

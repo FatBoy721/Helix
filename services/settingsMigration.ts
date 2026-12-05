@@ -69,6 +69,7 @@ export interface Settings {
   notifyPrintPaused: boolean;
   notifyPrintCancelled: boolean;
   notifyPrintProgress: boolean;
+  notifyOngoingPrint: boolean;
   notifyFilamentRunout: boolean;
   notifySwapComplete: boolean;
   notifyPrinterError: boolean;
@@ -129,6 +130,7 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyPrintPaused: true,
   notifyPrintCancelled: true,
   notifyPrintProgress: false,
+  notifyOngoingPrint: true,
   notifyFilamentRunout: true,
   notifySwapComplete: true,
   notifyPrinterError: true,
@@ -284,6 +286,7 @@ export function migrateSettings(raw: Partial<Settings>): Settings {
       parsed.notifyPrintProgress,
       DEFAULT_SETTINGS.notifyPrintProgress
     ),
+    notifyOngoingPrint: booleanValue(parsed.notifyOngoingPrint, DEFAULT_SETTINGS.notifyOngoingPrint),
     notifyFilamentRunout: booleanValue(
       parsed.notifyFilamentRunout,
       DEFAULT_SETTINGS.notifyFilamentRunout

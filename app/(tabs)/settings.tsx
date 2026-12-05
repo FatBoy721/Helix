@@ -107,6 +107,7 @@ const NOTIFY_KEYS = [
   'notifyPrintPaused',
   'notifyPrintCancelled',
   'notifyPrintProgress',
+  'notifyOngoingPrint',
   'notifyFilamentRunout',
   'notifySwapComplete',
   'notifyPrinterError',
@@ -835,6 +836,13 @@ export default function SettingsScreen() {
                     value={draft.notifyPrintProgress}
                     onChange={(v) => set({ notifyPrintProgress: v })}
                   />
+                  {Platform.OS === 'android' && (
+                    <Toggle
+                      label={t('Persistent print progress')}
+                      value={draft.notifyOngoingPrint}
+                      onChange={(v) => set({ notifyOngoingPrint: v })}
+                    />
+                  )}
                   <Toggle
                     label={t('Filament runout')}
                     value={draft.notifyFilamentRunout}
