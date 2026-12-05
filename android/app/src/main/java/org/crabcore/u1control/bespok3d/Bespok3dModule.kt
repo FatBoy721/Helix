@@ -73,6 +73,17 @@ class Bespok3dModule(reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun configureSpoolman(config: ReadableMap, promise: Promise) = background(promise, "spoolman-setup-failed") {
+    client.configureSpoolman(
+      host = config.requiredString("host"),
+      token = config.requiredString("token"),
+      certificatePem = config.requiredString("certificatePem"),
+      server = config.requiredString("server"),
+    )
+    null
+  }
+
+  @ReactMethod
   fun configurePush(config: ReadableMap, promise: Promise) = background(promise, "push-setup-failed") {
     client.configurePush(
       host = config.requiredString("host"),

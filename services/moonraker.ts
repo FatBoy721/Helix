@@ -171,6 +171,11 @@ export interface MoonrakerServerConfig {
   [section: string]: unknown;
 }
 
+export interface MoonrakerServerConfigResult {
+  config?: MoonrakerServerConfig;
+  files?: { filename: string; sections: string[] }[];
+}
+
 export interface SpoolmanProxyError {
   message?: string;
   [key: string]: unknown;
@@ -552,7 +557,7 @@ export const api = {
   metadata: (base: string, filename: string) =>
     request(base, `/server/files/metadata?filename=${encodeURIComponent(filename)}`),
 
-  serverConfig: (base: string) => request<{ config?: MoonrakerServerConfig }>(base, '/server/config'),
+  serverConfig: (base: string) => request<MoonrakerServerConfigResult>(base, '/server/config'),
 
   spoolmanStatus: (base: string) => request(base, '/server/spoolman/status'),
 

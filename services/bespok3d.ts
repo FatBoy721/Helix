@@ -20,6 +20,10 @@ interface Bespok3dNativeModule {
     relayUrl: string;
     allowInstall: boolean;
   }): Promise<boolean>;
+  configureSpoolman(config: Pick<Bespok3dCredentials, 'token' | 'certificatePem'> & {
+    host: string;
+    server: string;
+  }): Promise<void>;
   helixScreenState(config: Pick<Bespok3dCredentials, 'token' | 'certificatePem'> & {
     host: string;
   }): Promise<Bespok3dHelixScreenState>;
@@ -288,6 +292,23 @@ export async function configureBespok3dPush(
       certificatePem: credentials.certificatePem,
       relayUrl,
       allowInstall,
+    });
+  } catch (error) {
+    throw asBespok3dError(error);
+  }
+}
+
+export async function configureBespok3dSpoolman(
+  printerAddress: string,
+  credentials: Bespok3dCredentials,
+  server: string,
+): Promise<void> {
+  try {
+    await requireNative().configureSpoolman({
+      host: bespok3dHost(printerAddress),
+      token: credentials.token,
+      certificatePem: credentials.certificatePem,
+      server,
     });
   } catch (error) {
     throw asBespok3dError(error);

@@ -55,13 +55,12 @@ import {
 } from '../../components/settings/nova';
 import {
   api,
-  applyConfigIfChanged,
   type AiDetectionSensitivity,
   isTailscaleUrl,
-  normalizeBaseUrl,
   normalizeMoonrakerUrl,
   printerConnectionUrl,
 } from '../../services/moonraker';
+import { configurePrinterSpoolman } from '../../services/spoolmanSetup';
 import { getMakerWorldCookies } from '../../services/nativeSlicer';
 import type { DiscoveredPrinter } from '../../services/printerDiscovery';
 import { printerEntryFromDiscovery } from '../../services/printerSetup';
@@ -1056,9 +1055,6 @@ function MakerWorldCard() {
   );
 }
 
-// shows the Spoolman server the PRINTER is configured with (it lives in
-// moonraker.conf, not in app settings) and lets you set/change it without
-// touching the printer — same upload+restart flow as the Spoolman tab.
 function SpoolmanCard({ activeUrl }: { activeUrl: string }) {
   const { settings } = useSettings();
   const { showAlert, alertDialog } = useThemedAlert();
@@ -1085,21 +1081,14 @@ function SpoolmanCard({ activeUrl }: { activeUrl: string }) {
   }, [activeUrl]);
 
   const apply = async () => {
-    const server = normalizeBaseUrl(input);
-    if (!server) return;
+    if (!input.trim() || !activePrinter) return;
     setBusy(true);
     try {
-      const changed = await applyConfigIfChanged(
-        activeUrl,
-        'extended/moonraker',
-        'spoolman.cfg',
-        `# Spoolman filament tracking (written by Helix)\n[spoolman]\nserver: ${server}\nsync_rate: 5\n`
-      );
-      if (changed) await new Promise((r) => setTimeout(r, 8000));
+      const server = await configurePrinterSpoolman(activeUrl, activePrinter.id, input);
       setCurrent(server);
       showAlert({
         title: t('Saved'),
-        message: t('Printer now reports filament usage to this Spoolman server.'),
+        message: t('Moonraker loaded the Spoolman server address.'),
         icon: 'check-circle-outline',
       });
     } catch (e: unknown) {

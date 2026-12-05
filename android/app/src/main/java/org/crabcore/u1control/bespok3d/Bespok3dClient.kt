@@ -466,6 +466,34 @@ class Bespok3dClient {
     return uploadPackages(host, token, certificatePem, packages)
   }
 
+  fun configureSpoolman(host: String, token: String, certificatePem: String, server: String) {
+    Bespok3dProtocol.validateAccessToken(token)
+    val url = java.net.URI(server)
+    require(url.scheme in listOf("http", "https") && url.host != null &&
+      url.rawUserInfo == null && url.rawQuery == null && url.rawFragment == null) {
+      "Enter a valid HTTP or HTTPS Spoolman server URL."
+    }
+
+    val pluginPath = "/plugins/spoolman"
+    val vars = try {
+      JSONObject(request(host, "$pluginPath/config", "GET", null, token, certificatePem).body)
+        .getJSONObject("vars")
+    } catch (error: Bespok3dHttpException) {
+      if (error.statusCode != 404) throw error
+      error("Install the Bespok3D Spoolman plugin in Tools first.")
+    }
+    val key = "SPOOLMAN_SERVER"
+    if (vars.optString(key) == server) return
+    vars.put(key, server)
+    val result = JSONObject(requestBytes(
+      host, "$pluginPath/reconfigure", "POST", vars.toString().toByteArray(),
+      "application/json", token, certificatePem, RECONFIGURE_TIMEOUT_MS,
+    ).body)
+    check(result.optBoolean("ok") && result.optString("plugin_id") == "spoolman") {
+      "Bespok3D could not save the Spoolman server."
+    }
+  }
+
   fun configurePush(
     host: String,
     token: String,

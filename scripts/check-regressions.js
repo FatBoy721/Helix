@@ -788,6 +788,85 @@ test('slicer offers AI Monitoring with the promised behavior and applies it befo
   assert.match(settingsHook, /setNativeAiDetectionSensitivity\(next\.aiDetectionSensitivity\)/);
 });
 
+testAsync('Spoolman setup uses the firmware integration and reads back the server', async () => {
+  const nativePath = require.resolve('../services/bespok3d.ts');
+  const securePath = require.resolve('../services/bespok3dSecureStore.ts');
+  const setupPath = require.resolve('../services/spoolmanSetup.ts');
+  const originalFetch = global.fetch;
+  const calls = [];
+  const auth = {
+    status: 'paired',
+    identity: 'test',
+    token: 'test',
+    certificatePem: 'test',
+    certificateSha256: 'test',
+  };
+  let effective;
+  require.cache[nativePath] = { exports: {
+    configureBespok3dSpoolman: async (base, credentials, server) => {
+      assert.equal(base, 'http://printer:7125');
+      assert.equal(credentials, auth);
+      calls.push('bespok3d');
+      effective = server;
+    },
+  } };
+  require.cache[securePath] = { exports: { readBespok3dCredentialRecord: async () => auth } };
+  try {
+    const { configurePrinterSpoolman } = require(setupPath);
+    const base = 'http://printer:7125';
+    const server = 'http://spoolman:7912';
+    for (const firmware of ['stock', 'bespok3d', 'spoollink']) {
+      effective = firmware === 'spoollink' ? 'http://old:7912' : undefined;
+      calls.length = 0;
+      const owner = firmware === 'bespok3d'
+        ? 'bespok3d/moonraker/spoolman.cfg'
+        : 'extended/moonraker/spoollink.cfg';
+      global.fetch = async (input, options) => {
+        const url = new URL(input);
+        const result = (value) => Response.json({ result: value });
+        if (url.pathname === '/server/config') {
+          return result({
+            config: { spoolman: effective && { server: effective }, spoollink: firmware === 'spoollink' ? {} : undefined },
+            files: firmware === 'stock' ? [] : [{ filename: owner, sections: ['spoolman'] }],
+          });
+        }
+        if (url.pathname === '/printer/objects/query') {
+          return result({ status: { print_stats: { state: 'standby' }, idle_timeout: { state: 'Idle' } } });
+        }
+        if (url.pathname === '/server/files/config/moonraker.conf') {
+          return new Response(firmware === 'stock' ? '[server]' : '[include extended/moonraker/*.cfg]');
+        }
+        if (url.href === 'http://printer/firmware-config/api/settings') {
+          return Response.json({ snapmaker_components: { items: [{
+            id: 'spoolman', current: 'force_generic',
+            options: { force_generic: { inputs: [{ name: 'SPOOLMAN_URL' }] } },
+          }] } });
+        }
+        if (url.href === 'http://printer/firmware-config/api/settings/spoolman/force_generic') {
+          assert.equal(options.method, 'POST');
+          assert.deepEqual(JSON.parse(options.body), { SPOOLMAN_URL: server });
+          calls.push('spoollink');
+          effective = server;
+          return new Response('SUCCESS: Setting updated successfully');
+        }
+        throw new Error(`Unexpected request to ${url}`);
+      };
+      if (firmware === 'stock') {
+        await assert.rejects(configurePrinterSpoolman(base, 'id', server), /Moonraker configuration/);
+        assert.deepEqual(calls, []);
+      } else {
+        assert.equal(await configurePrinterSpoolman(base, 'id', server), server);
+        assert.deepEqual(calls, [firmware]);
+      }
+    }
+  } finally {
+    global.fetch = originalFetch;
+    delete require.cache[nativePath];
+    delete require.cache[securePath];
+    delete require.cache[setupPath];
+  }
+});
+
 testAsync('manual filament writes use the stock setter when the RFID webhook is absent', async () => {
   const originalFetch = global.fetch;
   try {
