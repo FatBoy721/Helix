@@ -377,10 +377,21 @@ export default function SettingsScreen() {
       if (testingFirebase) return;
       setTestingFirebase(true);
       try {
-        const configured = visibleActiveUrl && activePrinterForDisplay?.kind === 'snapmaker-u1'
-          ? await configureFcmForPrinter(visibleActiveUrl, activePrinterForDisplay.id)
-          : await sendFcmTestNotification();
-        report(configured ? t('Test sent. Check your notification tray.') : t('Test failed. Check Firebase setup.'));
+        if (visibleActiveUrl && activePrinterForDisplay?.kind === 'snapmaker-u1') {
+          const result = await configureFcmForPrinter(visibleActiveUrl, activePrinterForDisplay.id);
+          if (result === 'printer-test-sent') {
+            report(t('Printer test sent. Check your notification tray.'));
+          } else if (result === 'phone-test-sent') {
+            report(t('Moonraker loaded the notifiers. A phone test was sent. The next print event will test printer delivery.'));
+          } else if (result === 'phone-test-failed') {
+            report(t('Moonraker loaded the notifiers, but the phone test failed.'));
+          } else {
+            report(t('Test failed. Check Firebase setup.'));
+          }
+        } else {
+          const sent = await sendFcmTestNotification();
+          report(sent ? t('Phone test sent. Check your notification tray.') : t('Test failed. Check Firebase setup.'));
+        }
       } catch (reason) {
         report(reason instanceof Error ? reason.message : t('Test failed. Check Firebase setup.'));
       } finally {

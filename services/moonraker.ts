@@ -559,6 +559,9 @@ export const api = {
 
   serverConfig: (base: string) => request<MoonrakerServerConfigResult>(base, '/server/config'),
 
+  notifiers: (base: string) =>
+    request<{ notifiers: import('./notificationEvents').MoonrakerNotifier[] }>(base, '/server/notifiers/list'),
+
   spoolmanStatus: (base: string) => request(base, '/server/spoolman/status'),
 
   spoolmanGetSpoolId: (base: string) =>

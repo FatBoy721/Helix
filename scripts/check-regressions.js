@@ -64,6 +64,7 @@ const {
 } = require(path.join('..', 'services', 'printEta.ts'));
 const {
   detectU1PushTransport,
+  hasConfiguredNotifiers,
   historyFailureMessage,
   terminalPrintStateForHistory,
   withQueryParameter,
@@ -1244,7 +1245,20 @@ test('detects active U1 notifier includes and ignores commented ones', () => {
   assert.equal(detectU1PushTransport('[server]\r\n[include extended/moonraker/*.cfg]\r\n'), 'paxx');
   assert.equal(detectU1PushTransport('#[include extended/moonraker/*.cfg]\n[include bespok3d/moonraker/*.cfg]'), 'bespok3d');
   assert.equal(detectU1PushTransport('[include bespok3d/moonraker/main.cfg]'), 'bespok3d');
+  assert.equal(detectU1PushTransport('[include extended/moonraker/*.cfg]\n[include bespok3d/moonraker/main.cfg]'), 'bespok3d');
   assert.equal(detectU1PushTransport('#[include bespok3d/moonraker/*.cfg]'), null);
+});
+
+test('Firebase setup only verifies notifiers loaded with the expected destination and event', () => {
+  const expected = [
+    { name: 'helix_complete', url: 'jsons://relay/hook?-event=complete', events: ['complete'] },
+    { name: 'helix_paused', url: 'jsons://relay/hook?-event=paused', events: ['paused'] },
+  ];
+  assert.equal(hasConfiguredNotifiers(undefined, expected), false);
+  assert.equal(hasConfiguredNotifiers(expected.slice(1), expected), false);
+  assert.equal(hasConfiguredNotifiers([expected[0], { ...expected[1], url: 'jsons://relay/old' }], expected), false);
+  assert.equal(hasConfiguredNotifiers([expected[0], { ...expected[1], events: ['error'] }], expected), false);
+  assert.equal(hasConfiguredNotifiers([...expected].reverse(), expected), true);
 });
 
 test('chooses the advertised PAXX or stock U1 timelapse file root', () => {

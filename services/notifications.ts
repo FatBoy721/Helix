@@ -8,14 +8,14 @@ import {
   type AppNotification,
 } from '../constants/changelog';
 import { api, applyConfigIfChanged, fileUrl } from './moonraker';
-import { detectU1PushTransport, withQueryParameter } from './notificationEvents';
+import { detectU1PushTransport, hasConfiguredNotifiers, withQueryParameter } from './notificationEvents';
 import { configureBespok3dPush, probeBespok3d } from './bespok3d';
 import { hasBespok3dAccess } from './bespok3dCredentials';
 import { readBespok3dCredentialRecord } from './bespok3dSecureStore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const FCM_TOKEN_KEY = 'helix.fcm.device-token.v1';
-const FCM_CONFIGURED_TOKEN_KEY = 'helix.fcm.configured-registration.v4';
+const FCM_CONFIGURED_TOKEN_KEY = 'helix.fcm.configured-registration.v5';
 const HELIX_RELAY_URL = 'https://us-east1-helix-edba4.cloudfunctions.net/relay';
 
 type HelixSlicerNotificationsModule = {
@@ -164,8 +164,8 @@ export async function getStoredFcmDeviceToken(): Promise<string | null> {
 }
 
 /** Sends a direct FCM test to this phone without requiring a connected printer. */
-export async function sendFcmTestNotification(): Promise<boolean> {
-  const token = await registerFcmDeviceToken();
+export async function sendFcmTestNotification(deviceToken?: string): Promise<boolean> {
+  const token = deviceToken || await registerFcmDeviceToken();
   if (!token) return false;
 
   try {
@@ -194,13 +194,14 @@ function moonrakerWebhookUrl(webhookUrl: string, event: string): string {
   return withQueryParameter(appriseUrl, '-event', event);
 }
 
-const printerPushSetup = new Map<string, Promise<boolean>>();
+type PrinterPushSetup = 'configured' | 'printer-test-sent' | 'phone-test-sent' | 'phone-test-failed' | false;
+const printerPushSetup = new Map<string, Promise<PrinterPushSetup>>();
 
 export async function configureFcmForPrinter(
   printerBaseUrl: string,
   printerId: string,
   options?: { sendTest?: boolean; token?: string }
-): Promise<boolean> {
+): Promise<PrinterPushSetup> {
   const previous = printerPushSetup.get(printerId);
   const operation = (previous?.catch(() => false) ?? Promise.resolve()).then(
     () => configurePrinterPush(printerBaseUrl, printerId, options),
@@ -217,12 +218,12 @@ async function configurePrinterPush(
   printerBaseUrl: string,
   printerId: string,
   options?: { sendTest?: boolean; token?: string },
-): Promise<boolean> {
+): Promise<PrinterPushSetup> {
   const token = options?.token || await registerFcmDeviceToken();
   if (!token || !printerBaseUrl || !printerId) return false;
   const sendTest = options?.sendTest !== false;
   const registrationMarker = `${printerId}:${token}`;
-  if (!sendTest && await getConfiguredFcmDeviceToken() === registrationMarker) return true;
+  if (!sendTest && await getConfiguredFcmDeviceToken() === registrationMarker) return 'configured';
 
   const job = await api.queryObjects<{ print_stats?: { state?: string } }>(printerBaseUrl, ['print_stats']);
   const printState = job.status?.print_stats?.state;
@@ -269,17 +270,23 @@ async function configurePrinterPush(
       if (!test.ok) throw new Error('The printer could not deliver a Firebase test. Check its Internet connection and Bespok3d plugin status.');
     }
     await SecureStore.setItemAsync(FCM_CONFIGURED_TOKEN_KEY, registrationMarker);
-    return true;
+    return sendTest ? 'printer-test-sent' : 'configured';
   }
 
-  const notifier = [
+  const events = [
     ['complete', 'Print complete', '{event_args[1].filename} finished'],
     ['error', 'Print failed', '{event_args[1].filename} failed'],
     ['cancelled', 'Print cancelled', '{event_args[1].filename} was cancelled'],
     ['paused', 'Print paused', '{event_args[1].filename} is paused'],
-  ].map(([event, title, body]) => [
-    `[notifier helix_${event}]`,
-    `url: ${moonrakerWebhookUrl(webhookUrl, event)}`,
+  ];
+  const expected = events.map(([event]) => ({
+    name: `helix_${event}`,
+    url: moonrakerWebhookUrl(webhookUrl, event),
+    events: [event],
+  }));
+  const notifier = events.map(([event, title, body], index) => [
+    `[notifier ${expected[index].name}]`,
+    `url: ${expected[index].url}`,
     `events: ${event}`,
     `title: ${title}`,
     `body: ${body}`,
@@ -288,18 +295,18 @@ async function configurePrinterPush(
 
   const content = `# Managed by Helix. Do not edit manually.\n${notifier}`;
   // Avoid restarting Moonraker when this device is already registered.
-  await applyConfigIfChanged(printerBaseUrl, 'extended/moonraker', 'helix-push.cfg', content);
-  await SecureStore.setItemAsync(FCM_CONFIGURED_TOKEN_KEY, registrationMarker);
-  if (!sendTest) return true;
-
-  const test = await fetch(withQueryParameter(webhookUrl, 'event', 'complete'), {
-    method: 'POST',
-    headers: {
-      'X-Title': 'Helix test',
-      'X-Message': 'Firebase push notifications are working.',
-    },
-  });
-  return test.ok;
+  const changed = await applyConfigIfChanged(printerBaseUrl, 'extended/moonraker', 'helix-push.cfg', content);
+  const deadline = Date.now() + (changed ? 45000 : 8000);
+  do {
+    const active = await api.notifiers(printerBaseUrl).catch(() => undefined);
+    if (hasConfiguredNotifiers(active?.notifiers, expected)) {
+      await SecureStore.setItemAsync(FCM_CONFIGURED_TOKEN_KEY, registrationMarker);
+      if (!sendTest) return 'configured';
+      return await sendFcmTestNotification(token) ? 'phone-test-sent' : 'phone-test-failed';
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+  } while (Date.now() < deadline);
+  throw new Error('Moonraker did not load the Helix Firebase notifiers. Check its configuration and restart status.');
 }
 
 async function getConfiguredFcmDeviceToken(): Promise<string | null> {
