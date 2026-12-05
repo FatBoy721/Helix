@@ -70,10 +70,11 @@ type Stage =
 interface Props {
   visible: boolean;
   printer: PrinterEntry | null;
+  activeUrl: string;
   onClose: () => void;
 }
 
-export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: Props) {
+export default function Bespok3dEnrollmentDialog({ visible, printer, activeUrl, onClose }: Props) {
   const [stage, setStage] = useState<Stage>('detecting');
   const [daemon, setDaemon] = useState<Bespok3dProbe | null>(null);
   const [pending, setPending] = useState<Bespok3dPairingCredentialRecord | null>(null);
@@ -88,7 +89,7 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
   const [helixScreen, setHelixScreen] = useState<Bespok3dHelixScreenState | null>(null);
   const [screenBusy, setScreenBusy] = useState(false);
   const [error, setError] = useState('');
-  const address = printer ? printerConnectionUrl(printer) : '';
+  const address = printer ? printerConnectionUrl(printer, activeUrl) : '';
   const printerId = printer?.id;
 
   useEffect(() => {
@@ -176,13 +177,13 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
     if (!visible || !printer || !enrolled || enrolled.printerId !== printer.id) {
       return () => { live = false; };
     }
-    getBespok3dHelixScreenState(printerConnectionUrl(printer), enrolled)
+    getBespok3dHelixScreenState(address, enrolled)
       .then((state) => { if (live) setHelixScreen(state); })
       .catch((reason) => {
         if (live) setError(reason instanceof Error ? reason.message : String(reason));
       });
     return () => { live = false; };
-  }, [enrolled, printer, visible]);
+  }, [address, enrolled, printer, visible]);
 
   const busy = stage === 'pair-request'
     || stage === 'checking'
@@ -233,7 +234,7 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
     setStage('checking');
     setError('');
     try {
-      const result = await preflightBespok3dU1(printerConnectionUrl(printer), password);
+      const result = await preflightBespok3dU1(address, password);
       if (!result.eligible) throw new Error(result.reason || 'This printer cannot be enrolled.');
       setPreflight(result);
       setStage('review');
@@ -261,7 +262,7 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
       // Persist before mutation so the exact same identity survives an app or Wi-Fi interruption.
       await writeBespok3dCredentialRecord(prepared);
       const result = await enrollBespok3dU1(
-        printerConnectionUrl(printer),
+        address,
         password,
         preflight.sshHostKeySha256,
         prepared.label,
@@ -284,7 +285,7 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
     setError('');
     setPluginResult(null);
     try {
-      const nextCatalog = await listBespok3dPlugins(printerConnectionUrl(printer), enrolled);
+      const nextCatalog = await listBespok3dPlugins(address, enrolled);
       const defaults: Bespok3dPluginVars = {};
       nextCatalog.plugins.forEach((plugin) => {
         const values: Record<string, string> = {};
@@ -312,7 +313,7 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
         selectedPlugins.map((pluginId) => [pluginId, pluginVars[pluginId] ?? {}]),
       );
       const result = await installBespok3dPlugins(
-        printerConnectionUrl(printer),
+        address,
         enrolled,
         selectedPlugins,
         selectedVars,
@@ -350,7 +351,7 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
     setError('');
     try {
       const state = await configureBespok3dHelixScreen(
-        printerConnectionUrl(printer),
+        address,
         enrolled,
         selected,
       );
@@ -373,7 +374,7 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
     setError('');
     try {
       const result = await installBundledBespok3dHelixScreen(
-        printerConnectionUrl(printer),
+        address,
         enrolled,
       );
       if (!result.ok) {
@@ -382,14 +383,14 @@ export default function Bespok3dEnrollmentDialog({ visible, printer, onClose }: 
           .join('\n');
         throw new Error(details || 'Bespok3d could not install HelixScreen.');
       }
-      const state = await getBespok3dHelixScreenState(printerConnectionUrl(printer), enrolled);
+      const state = await getBespok3dHelixScreenState(address, enrolled);
       if (!state.installed) throw new Error('Bespok3d did not report HelixScreen as installed.');
       setHelixScreen(state);
       setStage('complete');
     } catch (reason) {
       try {
         setHelixScreen(
-          await getBespok3dHelixScreenState(printerConnectionUrl(printer), enrolled),
+          await getBespok3dHelixScreenState(address, enrolled),
         );
       } catch {
         // Best-effort refresh; preserve the original installation failure below.

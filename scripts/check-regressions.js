@@ -625,6 +625,9 @@ test('chooses visible printer URL from connection mode', () => {
     printerConnectionUrl({ url: '192.168.1.17', tailscaleUrl: '100.115.155.101', connectionMode: 'auto' }),
     'http://192.168.1.17:7125'
   );
+  assert.equal(printerConnectionUrl({ ...printer, connectionMode: 'auto' }, printer.tailscaleUrl), printer.tailscaleUrl);
+  assert.equal(printerConnectionUrl({ ...printer, connectionMode: 'auto' }, 'http://192.168.1.18:7125'), printer.url);
+  assert.equal(printerConnectionUrl({ ...printer, connectionMode: 'lan' }, printer.tailscaleUrl), printer.url);
 });
 
 test('validates required URLs for each printer connection mode', () => {

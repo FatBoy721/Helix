@@ -132,12 +132,14 @@ export function printerConnectionUrl(printer: {
   url?: string;
   tailscaleUrl?: string;
   connectionMode?: string;
-}): string {
+}, activeUrl?: string): string {
   const lan = normalizeMoonrakerUrl(printer.url || '');
   const tailscale = normalizeMoonrakerUrl(printer.tailscaleUrl || '');
 
   if (printer.connectionMode === 'tailscale') return tailscale;
   if (printer.connectionMode === 'lan') return lan;
+  const active = normalizeMoonrakerUrl(activeUrl || '');
+  if (active && (active === lan || active === tailscale)) return active;
   return lan || tailscale;
 }
 

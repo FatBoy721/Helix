@@ -133,7 +133,7 @@ function toneColor(tone: Tone): string {
 export default function ToolsScreen() {
   const router = useRouter();
   const { settings } = useSettings();
-  const { connection, status } = useMoonraker();
+  const { activeUrl, connection, status } = useMoonraker();
   const [bespokOpen, setBespokOpen] = useState(false);
   const [calibrationOpen, setCalibrationOpen] = useState(false);
   const connected = connection === 'connected';
@@ -307,6 +307,7 @@ export default function ToolsScreen() {
       <Bespok3dEnrollmentDialog
         visible={bespokOpen}
         printer={activeU1}
+        activeUrl={activeUrl}
         onClose={() => setBespokOpen(false)}
       />
       <ThemedDialog
