@@ -11,6 +11,7 @@ import { useSettings } from './useSettings';
 import { useMaterialStation } from './useMaterialStation';
 import type { FlashForgeError } from '../services/flashforgeApi';
 import { findMachineChamberTemperatureSource } from '../services/chamberTemperature';
+import { dashboardPrintCamera } from '../services/dashboardCamera';
 import {
   api,
   isGuiWebcam,
@@ -698,30 +699,10 @@ export function useDashboardModel(): DashboardModel {
   // ---------------------------------------------------------------- camera
   const activePrinter = settings.printers.find((p) => p.id === settings.activePrinterId);
   const baseUrl = proxyUrl || activeUrl || (activePrinter ? printerConnectionUrl(activePrinter) : '');
-  const camera = useMemo(() => {
-    const advertised = webcams.find((w) => !isGuiWebcam(w));
-    // Bambu's camera URL is created per session. The AD5X advertises its live
-    // ustreamer endpoints through Moonraker and may change them independently
-    // of app settings. Both transports therefore take the advertised record as
-    // authoritative; saved paths remain a fallback for U1/generic Klipper.
-    const preferAdvertised =
-      activePrinter?.kind === 'bambu-lan' || activePrinter?.kind === 'flashforge-ad5x';
-    const configured = preferAdvertised ? '' : resolveCameraUrl(settings.cameraUrl, baseUrl);
-    const url =
-      (advertised && preferAdvertised
-        ? resolveCameraUrl(advertised.stream_url, baseUrl)
-        : configured) ||
-      (advertised ? resolveCameraUrl(advertised.stream_url, baseUrl) : '');
-    if (!url) return null;
-
-    const match = configured
-      ? webcams.find((w) => resolveCameraUrl(w.stream_url, baseUrl) === url)
-      : advertised;
-    return {
-      url,
-      snapshotUrl: resolveSnapshotUrl(match?.snapshot_url, configured || url, baseUrl),
-    };
-  }, [activePrinter?.kind, baseUrl, settings.cameraUrl, webcams]);
+  const camera = useMemo(
+    () => dashboardPrintCamera(activePrinter?.kind, settings.cameraUrl, baseUrl, webcams),
+    [activePrinter?.kind, baseUrl, settings.cameraUrl, webcams],
+  );
 
   const guiScreen = useMemo(() => {
     const match = webcams.find(isGuiWebcam);

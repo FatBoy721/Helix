@@ -33,6 +33,7 @@ const {
   buildSettingsSavePatch,
   hasDraftChanges,
 } = require(path.join('..', 'services', 'settingsDraft.ts'));
+const { dashboardPrintCamera } = require('../services/dashboardCamera.ts');
 const {
   bespok3dCredentialStorageKey,
   createEnrolledBespok3dCredentialRecord,
@@ -673,6 +674,21 @@ test('finds Panda Breath as its own temperature source', () => {
   assert.equal(source.label, 'Panda Breath');
   assert.equal(source.data.temperature, 48);
   assert.equal(source.data.target, 50);
+});
+
+test('uses the advertised U1 print camera when Helix still has the default stream', () => {
+  const base = 'http://192.168.1.17';
+  const screen = { name: 'GUI', enabled: true, stream_url: '/screen/' };
+  const disabled = { name: 'Old Camera', enabled: false, stream_url: '/webcam/old' };
+  const camera = { name: 'Built-in', enabled: true, stream_url: '/webcam/stream', snapshot_url: '/webcam/still' };
+  const webcams = [screen, disabled, camera];
+
+  assert.deepEqual(dashboardPrintCamera('snapmaker-u1', '/webcam/webrtc', base, webcams), {
+    url: base + camera.stream_url,
+    snapshotUrl: base + camera.snapshot_url,
+  });
+  assert.equal(dashboardPrintCamera('snapmaker-u1', '/webcam/webrtc', base, [screen, disabled]).url, base + '/webcam/webrtc');
+  assert.equal(dashboardPrintCamera('snapmaker-u1', '/webcam/custom', base, webcams).url, base + '/webcam/custom');
 });
 
 test('resolves camera paths against active printer host on port 80', () => {
@@ -1349,8 +1365,10 @@ test('AD5X dashboard prefers Moonraker advertised camera endpoints', () => {
     path.join(REPO_ROOT, 'hooks', 'useMoonraker.tsx'),
     'utf8'
   );
-  assert.match(source, /activePrinter\?\.kind === 'flashforge-ad5x'/);
-  assert.match(source, /advertised && preferAdvertised/);
+  const base = 'http://192.168.1.83:7125';
+  const webcam = { name: 'AD5X', enabled: true, stream_url: '/webcam/?action=stream' };
+  assert.equal(dashboardPrintCamera('flashforge-ad5x', '/webcam/old', base, [webcam]).url, 'http://192.168.1.83/webcam/?action=stream');
+  assert.match(source, /dashboardPrintCamera\(activePrinter\?\.kind/);
   assert.match(source, /proxyUrl \|\| activeUrl/);
   assert.match(transport, /const primary = normalizeMoonrakerUrl\(activePrinter\.url/);
   assert.match(transport, /const tailscale = helixdRemoteMoonrakerUrl\(tailscaleProxy\)/);
