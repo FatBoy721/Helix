@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const ts = require('typescript');
 
 // Repo root, resolved off this script's own location rather than the working
@@ -34,6 +35,7 @@ const {
   hasDraftChanges,
 } = require(path.join('..', 'services', 'settingsDraft.ts'));
 const { dashboardPrintCamera } = require('../services/dashboardCamera.ts');
+const { buildH264PlayerHtml } = require('../components/h264Player.ts');
 const {
   bespok3dCredentialStorageKey,
   createEnrolledBespok3dCredentialRecord,
@@ -1430,6 +1432,11 @@ test('U1 camera streams H.264 with a bounded MJPEG and snapshot fallback', () =>
   assert.match(source, /LIVE_PREVIEW_TIMEOUT_MS = \d/);
   assert.match(source, /setSnapshotFallbackKey\(playerKey\)/);
   assert.match(source, /\|\| useSnapshotFallback/);
+  assert.match(source, /if \(h264Url\) setH264FailedKey\(playerKey\);\s*else setSnapshotFallbackKey\(playerKey\)/);
+  assert.match(source, /onError=\{\(\) => setUnavailablePreviewUri\(previewUri\)\}/);
+  assert.match(source, /visible=\{uri === displayedUri\}[\s\S]*onLoad=\{\(\) => finishFrame\(uri, true\)\}/);
+  assert.match(source, /fadeDuration=\{0\}/);
+  assert.match(source, /next\.onload = function \(\) \{[\s\S]*img\.replaceWith\(next\)/);
 
   // Muxer details that silently broke playback once each.
   // Without the skip, 00 00 00 01 matches the 4-byte pattern at i and the
@@ -1447,6 +1454,33 @@ test('U1 camera streams H.264 with a bounded MJPEG and snapshot fallback', () =>
   assert.match(source, /readySent = true;[\s\S]*ReactNativeWebView\.postMessage/);
   assert.match(source, /window\.addEventListener\('pagehide', stopPlayer\)/);
   assert.match(transport, /key={`moonraker:\$\{printer\?\.id \?\? 'none'\}`}/);
+});
+
+test('H.264 keeps the preview until a video frame is presented', () => {
+  const script = buildH264PlayerHtml('http://printer/webcam/stream.h264', 'ready', 'failed')
+    .match(/<script>([\s\S]+)<\/script>/)[1];
+  for (const supportsFrameCallback of [true, false]) {
+    const messages = [];
+    const handlers = {};
+    const video = {
+      addEventListener: (event, handler) => { handlers[event] = handler; },
+      ...(supportsFrameCallback && {
+        requestVideoFrameCallback: (handler) => { handlers.frame = handler; },
+      }),
+    };
+    vm.runInNewContext(script, {
+      AbortController,
+      MediaSource: class { addEventListener() {} },
+      URL: { createObjectURL: () => 'blob:camera' },
+      document: { getElementById: () => video },
+      window: { MediaSource: true, ReactNativeWebView: { postMessage: (event) => messages.push(event) }, addEventListener() {} },
+    });
+    assert.deepEqual(messages, []);
+    const present = supportsFrameCallback ? handlers.frame : handlers.loadeddata;
+    present();
+    present();
+    assert.deepEqual(messages, ['ready']);
+  }
 });
 
 test('AD5X dashboard prefers Moonraker advertised camera endpoints', () => {

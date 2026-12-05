@@ -230,14 +230,24 @@ var video = document.getElementById('v');
 var stopped = false;
 var notified = false;
 var failed = false;
+var controller = new AbortController();
 
 function post(msg) {
   if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
     window.ReactNativeWebView.postMessage(msg);
   }
 }
-function ready() { if (!notified) { notified = true; post(${JSON.stringify(readyMessage)}); } }
-function fail() { if (!failed) { failed = true; post(${JSON.stringify(failMessage)}); } }
+function ready() {
+  if (notified || failed || stopped) return;
+  notified = true;
+  post(${JSON.stringify(readyMessage)});
+}
+function fail() {
+  if (failed || stopped) return;
+  failed = true;
+  controller.abort();
+  post(${JSON.stringify(failMessage)});
+}
 
 // Codec string comes from the SPS: profile / constraints / level.
 function codecFor(sps) {
@@ -249,6 +259,12 @@ if (!window.MediaSource) { fail(); } else { start(); }
 
 function start() {
   var ms = new MediaSource();
+  // Submitting an fMP4 segment is earlier than the first decoded frame.
+  if (typeof video.requestVideoFrameCallback === 'function') {
+    video.requestVideoFrameCallback(ready);
+  } else {
+    video.addEventListener('loadeddata', ready, { once: true });
+  }
   video.src = URL.createObjectURL(ms);
   ms.addEventListener('sourceopen', function () { pump(ms); });
   // A decode error means this device cannot play what we built; hand back.
@@ -263,12 +279,12 @@ async function pump(ms) {
   var SAMPLE_DURATION = TIMESCALE / 30;
 
   function flush() {
-    if (!sb || sb.updating || !queue.length) return;
+    if (failed || stopped || !sb || sb.updating || !queue.length) return;
     try { sb.appendBuffer(queue.shift()); } catch (e) { fail(); }
   }
 
   try {
-    var res = await fetch(SRC, { cache: 'no-store' });
+    var res = await fetch(SRC, { cache: 'no-store', signal: controller.signal });
     if (!res.ok || !res.body) throw new Error('http ' + res.status);
     var reader = res.body.getReader();
     var buf = new Uint8Array(0);
@@ -289,7 +305,6 @@ async function pump(ms) {
       decodeTime += SAMPLE_DURATION;
       pending = []; pendingKey = false;
       flush();
-      ready();
     }
 
     function onNal(nal) {
@@ -314,7 +329,11 @@ async function pump(ms) {
 
     for (;;) {
       var r = await reader.read();
-      if (r.done || stopped) break;
+      if (stopped || failed) return;
+      if (r.done) {
+        fail();
+        return;
+      }
       var nb = new Uint8Array(buf.length + r.value.length);
       nb.set(buf, 0); nb.set(r.value, buf.length);
       buf = nb;
@@ -361,7 +380,11 @@ async function pump(ms) {
   }
 }
 
-function stopPlayer() { stopped = true; try { video.pause(); } catch (e) {} }
+function stopPlayer() {
+  stopped = true;
+  controller.abort();
+  try { video.pause(); } catch (e) {}
+}
 window.addEventListener('pagehide', stopPlayer);
 window.addEventListener('beforeunload', stopPlayer);
 </script>
