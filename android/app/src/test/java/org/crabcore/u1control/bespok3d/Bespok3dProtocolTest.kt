@@ -155,20 +155,21 @@ class Bespok3dProtocolTest {
 
   @Test
   fun usesTheCatalogAssetNameAndRejectsOtherDownloadSources() {
-    fun pluginUrl(url: String): String = Bespok3dProtocol.parsePluginCatalog(
+    fun plugin(url: String): Bespok3dPlugin = Bespok3dProtocol.parsePluginCatalog(
       """{
         "schema_version":1,
         "publisher":"679939555819fb5f6423dc68c4388e76bfa9b4e0",
         "plugins":[{"name":"example","version":"0.4.2","download_url":"$url"}]
       }""",
       "{}",
-    ).plugins.single().downloadUrl
+    ).plugins.single()
 
     val url = "https://github.com/Bespok3d/example/releases/download/v0.4.2/example-bespok3d-0.4.2-signed.b3"
-    assertEquals(url, pluginUrl(url))
+    assertEquals(url, plugin(url).downloadUrl)
+    assertEquals(null, plugin(url).unavailableReason)
     assertEquals(
       "https://api.github.com/repos/example-owner/example_plugin/releases/assets/42",
-      pluginUrl("https://api.github.com/repos/example-owner/example_plugin/releases/assets/42"),
+      plugin("https://api.github.com/repos/example-owner/example_plugin/releases/assets/42").downloadUrl,
     )
     for (invalid in listOf(
       url.replace("https:", "http:"),
@@ -179,8 +180,39 @@ class Bespok3dProtocolTest {
       "$url?next=https://evil.example",
       "https://api.github.com/repos/example-owner/example_plugin/releases/assets/latest",
     )) {
-      assertThrows(IllegalArgumentException::class.java) { pluginUrl(invalid) }
+      val blocked = plugin(invalid)
+      assertTrue(blocked.unavailableReason.orEmpty().contains("unsupported download source"))
+      assertThrows(IllegalArgumentException::class.java) {
+        Bespok3dProtocol.dependencyOrder(Bespok3dPluginCatalog(listOf(blocked), emptyMap()), listOf("example"))
+      }
     }
+  }
+
+  @Test
+  fun checksLiveDaemonJinniAndHardwareRequirementsBeforeAllowingInstalls() {
+    val index = """{
+      "schema_version":1,
+      "publisher":"679939555819fb5f6423dc68c4388e76bfa9b4e0",
+      "plugins":[
+        {"name":"feature","version":"1.0.0","deps":["bridge"],
+         "download_url":"https://api.github.com/repos/Bespok3d/feature/releases/assets/10"},
+        {"name":"bridge","version":"1.0.0","min_daemon_version":"0.14.0","min_jinni_version":"0.1.10",
+         "requires":{"capabilities":["rfid-spi"]},
+         "download_url":"https://api.github.com/repos/Bespok3d/bridge/releases/assets/11"}
+      ]
+    }"""
+    fun check(daemon: String, jinni: String, hardware: String): Bespok3dPluginCatalog =
+      Bespok3dProtocol.parsePluginCatalog(index, """{"jinni_version":"$jinni","hardware":$hardware}""", daemon)
+
+    val old = check("0.12.24", "0.1.10", """["rfid-spi"]""")
+    assertTrue(old.plugins.first().unavailableReason.orEmpty().contains("daemon 0.14.0"))
+    assertThrows(IllegalArgumentException::class.java) {
+      Bespok3dProtocol.dependencyOrder(old, listOf("feature"))
+    }
+    assertTrue(check("0.14.0", "0.1.9", """["rfid-spi"]""").plugins.last().unavailableReason.orEmpty().contains("Jinni"))
+    assertTrue(check("0.15.0", "0.1.10", "[]").plugins.last().unavailableReason.orEmpty().contains("rfid-spi"))
+    val ready = check("0.14.0", "0.1.10", """["rfid-spi"]""")
+    assertEquals(listOf("bridge", "feature"), Bespok3dProtocol.dependencyOrder(ready, listOf("feature")).map { it.id })
   }
 
   @Test

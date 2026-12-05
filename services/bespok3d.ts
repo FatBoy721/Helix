@@ -115,6 +115,7 @@ export interface Bespok3dPlugin {
   version: string;
   tagline: string;
   category: string;
+  unavailableReason?: string | null;
   dependencies: string[];
   config: Bespok3dPluginConfigField[];
 }

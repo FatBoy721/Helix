@@ -55,6 +55,7 @@ data class Bespok3dPlugin(
   val downloadUrl: String,
   val dependencies: List<String>,
   val config: List<Bespok3dPluginConfigField>,
+  val unavailableReason: String? = null,
 )
 
 data class Bespok3dPluginCatalog(
@@ -152,13 +153,20 @@ object Bespok3dProtocol {
     return Bespok3dStatus(version, printerUuid)
   }
 
-  fun parsePluginCatalog(indexBody: String, capabilitiesBody: String): Bespok3dPluginCatalog {
+  fun parsePluginCatalog(
+    indexBody: String,
+    capabilitiesBody: String,
+    daemonVersion: String? = null,
+  ): Bespok3dPluginCatalog {
     val index = JSONObject(indexBody)
     require(index.optInt("schema_version") == 1) { "Unsupported Bespok3d plugin catalog" }
     require(index.optString("publisher").uppercase(Locale.US) == OFFICIAL_PUBLISHER) {
       "Bespok3d plugin catalog has the wrong publisher"
     }
-    val installedJson = JSONObject(capabilitiesBody).optJSONObject("installed") ?: JSONObject()
+    val capabilities = JSONObject(capabilitiesBody)
+    val installedJson = capabilities.optJSONObject("installed") ?: JSONObject()
+    val hardware = capabilities.optJSONArray("hardware").strings().toSet()
+    val jinniVersion = capabilities.optString("jinni_version")
     val installed = installedJson.keys().asSequence().associateWith { installedJson.getString(it) }
     val pluginsJson = index.optJSONArray("plugins") ?: JSONArray()
     val plugins = buildList {
@@ -167,9 +175,15 @@ object Bespok3dProtocol {
         val id = plugin.requiredPluginId("name")
         if (id.startsWith("bespok3d-daemon") || id.startsWith("bespok3d-jinni-")) continue
         val version = plugin.requiredVersion("version")
-        val downloadUrl = plugin.getString("download_url")
-        require(DOWNLOAD_API.matches(downloadUrl) || DOWNLOAD_RELEASE.matches(downloadUrl)) {
-          "Bespok3d plugin $id has an unsupported download source"
+        val downloadUrl = plugin.optString("download_url")
+        val title = plugin.optString("title", id).take(120)
+        val missing = plugin.optJSONObject("requires")?.optJSONArray("capabilities").strings() - hardware
+        val unavailable = when {
+          !DOWNLOAD_API.matches(downloadUrl) && !DOWNLOAD_RELEASE.matches(downloadUrl) ->
+            "$title has an unsupported download source."
+          missing.isNotEmpty() -> "$title requires printer capabilities: ${missing.joinToString(", ")}."
+          else -> versionRefusal(title, "daemon", daemonVersion.orEmpty(), plugin.optString("min_daemon_version"))
+            ?: versionRefusal(title, "Jinni", jinniVersion, plugin.optString("min_jinni_version"))
         }
         val dependencies = plugin.optJSONArray("deps").strings().onEach(::validatePluginId)
         val configJson = plugin.optJSONArray("config") ?: JSONArray()
@@ -200,13 +214,14 @@ object Bespok3dProtocol {
         add(
           Bespok3dPlugin(
             id = id,
-            title = plugin.optString("title", id).take(120),
+            title = title,
             version = version,
             tagline = plugin.optString("tagline").take(500),
             category = plugin.optString("category", "other").take(64),
             downloadUrl = downloadUrl,
             dependencies = dependencies,
             config = config,
+            unavailableReason = unavailable,
           ),
         )
       }
@@ -214,7 +229,29 @@ object Bespok3dProtocol {
     require(plugins.map { it.id }.distinct().size == plugins.size) {
       "Bespok3d plugin catalog repeats a package"
     }
-    return Bespok3dPluginCatalog(plugins, installed)
+    val catalog = Bespok3dPluginCatalog(plugins, installed)
+    return catalog.copy(plugins = plugins.map { plugin ->
+      if (plugin.unavailableReason != null) plugin else plugin.copy(
+        unavailableReason = runCatching { dependencyOrder(catalog, listOf(plugin.id)) }.exceptionOrNull()?.message,
+      )
+    })
+  }
+
+  private fun versionRefusal(title: String, component: String, reported: String, minimum: String): String? {
+    if (minimum.isBlank()) return null
+    val actual = reported.removePrefix("v").substringBefore('+')
+    val floor = minimum.removePrefix("v").substringBefore('+')
+    val actualParts = actual.substringBefore('-').split('.').mapNotNull(String::toIntOrNull)
+    val floorParts = floor.substringBefore('-').split('.').mapNotNull(String::toIntOrNull)
+    if (!VERSION.matches(actual) || !VERSION.matches(floor) || actualParts.size != 3 || floorParts.size != 3) {
+      return "Could not verify the Bespok3D $component version required by $title."
+    }
+    val releaseComparison = actualParts.zip(floorParts)
+      .map { (running, required) -> running.compareTo(required) }
+      .firstOrNull { it != 0 } ?: 0
+    val compatible = releaseComparison > 0 || (releaseComparison == 0 &&
+      ('-' !in actual || actual == floor))
+    return if (compatible) null else "$title requires Bespok3D $component $minimum or later. Update it in Bespok3D Desktop."
   }
 
   fun dependencyOrder(catalog: Bespok3dPluginCatalog, selectedIds: List<String>): List<Bespok3dPlugin> {
@@ -228,6 +265,7 @@ object Bespok3dProtocol {
       if (id in visited || (!explicitlySelected && catalog.installed.containsKey(id))) return
       require(visiting.add(id)) { "Bespok3d plugin dependency cycle includes $id" }
       val plugin = byId[id] ?: throw IllegalArgumentException("Bespok3d catalog has no plugin $id")
+      require(plugin.unavailableReason == null) { plugin.unavailableReason.orEmpty() }
       plugin.dependencies.forEach { dependencyId -> visit(dependencyId, false) }
       visiting.remove(id)
       visited.add(id)
@@ -442,7 +480,9 @@ class Bespok3dClient {
     val signatureBytes = download(CATALOG_SIGNATURE_URL, MAX_SIGNATURE_BYTES, "application/pgp-signature")
     Bespok3dBootstrapPackages.verifyOfficialSignature(indexBytes, signatureBytes)
     val capabilities = request(host, "/capabilities", "GET", null, token, certificatePem).body
-    return Bespok3dProtocol.parsePluginCatalog(indexBytes.toString(Charsets.UTF_8), capabilities)
+    return Bespok3dProtocol.parsePluginCatalog(
+      indexBytes.toString(Charsets.UTF_8), capabilities, status(host, token, certificatePem).version,
+    )
   }
 
   fun installPlugins(
@@ -460,7 +500,14 @@ class Bespok3dClient {
     }
     val packages = ordered.map { plugin ->
       val bytes = download(plugin.downloadUrl, MAX_PACKAGE_BYTES, "application/octet-stream")
-      Bespok3dBootstrapPackages.verifyOfficialInstallPackage(bytes, plugin.id, plugin.version)
+      try {
+        Bespok3dBootstrapPackages.verifyOfficialInstallPackage(bytes, plugin.id, plugin.version)
+      } catch (error: Bespok3dUnrecognizedSignerException) {
+        throw IllegalArgumentException(
+          "Helix cannot verify the publisher of ${plugin.title}. Use Bespok3D Desktop to review and install it.",
+          error,
+        )
+      }
       DownloadedPlugin(plugin.id, bytes, resolvedVars(plugin, requestedVars[plugin.id].orEmpty()))
     }
     return uploadPackages(host, token, certificatePem, packages)

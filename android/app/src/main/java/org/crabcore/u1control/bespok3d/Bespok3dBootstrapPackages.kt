@@ -33,6 +33,9 @@ data class Bespok3dBootstrapSet(
   val jinni: Bespok3dBootstrapPackage,
 )
 
+internal class Bespok3dUnrecognizedSignerException :
+  IllegalArgumentException("Bespok3d signature was not made by the official key")
+
 /**
  * Opens only the release artifacts pinned into this Helix build. Both OpenPGP
  * signatures and every signed payload hash are checked before bytes are exposed.
@@ -178,7 +181,7 @@ object Bespok3dBootstrapPackages {
       ByteArrayInputStream(OFFICIAL_PUBLIC_KEY.toByteArray(Charsets.US_ASCII)),
     ).use { decoded -> PGPPublicKeyRingCollection(decoded, JcaKeyFingerprintCalculator()) }
     val signingKey = keyRings.getPublicKey(signature.keyID)
-      ?: throw IllegalArgumentException("Bespok3d signature was not made by the official key")
+      ?: throw Bespok3dUnrecognizedSignerException()
     val primaryFingerprint = keyRings.keyRings.asSequence()
       .firstOrNull { it.getPublicKey(signature.keyID) != null }
       ?.publicKey

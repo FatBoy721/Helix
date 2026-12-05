@@ -137,6 +137,7 @@ class Bespok3dModule(reactContext: ReactApplicationContext) :
             putString("version", plugin.version)
             putString("tagline", plugin.tagline)
             putString("category", plugin.category)
+            putString("unavailableReason", plugin.unavailableReason)
             putArray("dependencies", Arguments.fromList(plugin.dependencies))
             putArray("config", Arguments.createArray().apply {
               plugin.config.forEach { field ->

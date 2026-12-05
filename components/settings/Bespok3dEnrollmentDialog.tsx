@@ -734,16 +734,20 @@ function PluginChoice({
   onChange: (key: string, value: string) => void;
 }) {
   const isInstalled = installedVersion === plugin.version;
+  const unavailable = !!plugin.unavailableReason;
   const versionLabel = isInstalled
     ? `Installed · v${installedVersion}`
-    : installedVersion
+    : unavailable
+      ? `Unavailable · v${plugin.version}`
+      : installedVersion
       ? `Update v${installedVersion} → v${plugin.version}`
       : `Available · v${plugin.version}`;
   return (
     <View style={[styles.plugin, selected && styles.pluginSelected]}>
       <Pressable
         accessibilityRole="checkbox"
-        accessibilityState={{ checked: selected || isInstalled }}
+        accessibilityState={{ checked: selected || isInstalled, disabled: unavailable }}
+        disabled={unavailable}
         onPress={onToggle}
         style={styles.pluginHeader}
       >
@@ -758,6 +762,7 @@ function PluginChoice({
             <Text style={styles.pluginCategory}>{plugin.category}</Text>
           </View>
           <Text style={styles.pluginVersion}>{versionLabel}</Text>
+          {plugin.unavailableReason ? <Text style={styles.error}>{plugin.unavailableReason}</Text> : null}
           {plugin.tagline ? <Text style={styles.pluginTagline}>{plugin.tagline}</Text> : null}
           {plugin.dependencies.length > 0 ? (
             <Text style={styles.pluginDependency}>Also needs: {plugin.dependencies.join(', ')}</Text>
