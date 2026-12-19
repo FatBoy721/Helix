@@ -2,7 +2,7 @@
   "expo": {
     "name": "Helix",
     "slug": "u1-control",
-    "version": "3.0.3",
+    "version": "3.1.0",
     "orientation": "portrait",
     "scheme": "u1control",
     "userInterfaceStyle": "dark",
@@ -24,7 +24,7 @@
     },
     "android": {
       "package": "org.crabcore.u1control",
-      "versionCode": 22,
+      "versionCode": 23,
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.POST_NOTIFICATIONS",
