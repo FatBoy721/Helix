@@ -132,12 +132,14 @@ export function printerConnectionUrl(printer: {
   url?: string;
   tailscaleUrl?: string;
   connectionMode?: string;
-}): string {
+}, activeUrl?: string): string {
   const lan = normalizeMoonrakerUrl(printer.url || '');
   const tailscale = normalizeMoonrakerUrl(printer.tailscaleUrl || '');
 
   if (printer.connectionMode === 'tailscale') return tailscale;
   if (printer.connectionMode === 'lan') return lan;
+  const active = normalizeMoonrakerUrl(activeUrl || '');
+  if (active && (active === lan || active === tailscale)) return active;
   return lan || tailscale;
 }
 
@@ -167,6 +169,11 @@ export interface MoonrakerServerConfig {
     server?: string;
   };
   [section: string]: unknown;
+}
+
+export interface MoonrakerServerConfigResult {
+  config?: MoonrakerServerConfig;
+  files?: { filename: string; sections: string[] }[];
 }
 
 export interface SpoolmanProxyError {
@@ -270,6 +277,13 @@ export function resolveSnapshotUrl(
   }
 }
 
+export class MoonrakerHttpError extends Error {
+  constructor(readonly status: number, body: string) {
+    super(`HTTP ${status}${body ? `: ${body.slice(0, 200)}` : ''}`);
+    this.name = 'MoonrakerHttpError';
+  }
+}
+
 async function request<T = any>(
   baseUrl: string,
   path: string,
@@ -282,7 +296,7 @@ async function request<T = any>(
     const res = await fetch(`${baseUrl}${path}`, { ...options, signal: controller.signal });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
+      throw new MoonrakerHttpError(res.status, body);
     }
     const json = await res.json();
     return json.result as T;
@@ -448,6 +462,9 @@ export function buildManualFilamentSlotCommand(
 export const api = {
   serverInfo: (base: string) => request(base, '/server/info'),
 
+  socketToken: (base: string, timeout: number) =>
+    request<string>(base, '/access/oneshot_token', {}, timeout),
+
   restartKlippy: (base: string) =>
     request<string>(base, '/printer/restart', { method: 'POST' }, 15000),
 
@@ -459,28 +476,36 @@ export const api = {
     channel: number,
     info: Record<string, unknown>,
   ) => {
-    const clearResult = await request<{ state?: string; message?: string }>(
-      base,
-      '/printer/filament_detect/set',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel, info: {} }),
-      },
-    );
-    if (clearResult?.state === 'error') {
-      throw new Error(clearResult.message || 'PAXX rejected the RFID cache clear.');
+    const script = buildManualFilamentSlotCommand(channel, info);
+    try {
+      const clearResult = await request<{ state?: string; message?: string }>(
+        base,
+        '/printer/filament_detect/set',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ channel, info: {} }),
+        },
+      );
+      if (clearResult?.state === 'error') {
+        throw new Error(clearResult.message || 'The printer rejected the RFID cache clear.');
+      }
+    } catch (error) {
+      // Stock Klipper has the forced manual setter without the optional RFID webhook.
+      if (!(error instanceof MoonrakerHttpError) || error.status !== 404) throw error;
     }
 
     return request(
       base,
-      `/printer/gcode/script?script=${encodeURIComponent(buildManualFilamentSlotCommand(channel, info))}`,
+      `/printer/gcode/script?script=${encodeURIComponent(script)}`,
       { method: 'POST' },
       60000,
     );
   },
 
   listFiles: (base: string) => request<FileEntry[]>(base, '/server/files/list?root=gcodes'),
+
+  listFileRoots: (base: string) => request<{ name: string }[]>(base, '/server/files/roots'),
 
   listFilesRoot: (base: string, root: string) =>
     request<FileEntry[]>(base, `/server/files/list?root=${encodeURIComponent(root)}`),
@@ -535,7 +560,10 @@ export const api = {
   metadata: (base: string, filename: string) =>
     request(base, `/server/files/metadata?filename=${encodeURIComponent(filename)}`),
 
-  serverConfig: (base: string) => request<{ config?: MoonrakerServerConfig }>(base, '/server/config'),
+  serverConfig: (base: string) => request<MoonrakerServerConfigResult>(base, '/server/config'),
+
+  notifiers: (base: string) =>
+    request<{ notifiers: import('./notificationEvents').MoonrakerNotifier[] }>(base, '/server/notifiers/list'),
 
   spoolmanStatus: (base: string) => request(base, '/server/spoolman/status'),
 

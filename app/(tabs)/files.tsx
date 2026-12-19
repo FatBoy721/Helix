@@ -26,6 +26,7 @@ import type { FilamentSlotDisplay } from '../../components/FilamentSlotsEditor';
 import { normalizeFilamentSlotColors } from '../../constants/filamentColors';
 import * as FileSystem from 'expo-file-system/legacy';
 import { fileUrl } from '../../services/moonraker';
+import { downloadAuthorizedMoonrakerFile, hasMoonrakerKey } from '../../services/moonrakerCredentials';
 import { injectTimelapseMacros, uploadGcodeToPrinter } from '../../services/nativeSlicer';
 import { routeTools } from '../../services/printPreprocess';
 
@@ -291,7 +292,9 @@ export default function FilesScreen() {
       if (needsRemap || prefs.timelapse) {
         setSendProgress(0.15);
         const sourcePath = `${FileSystem.cacheDirectory ?? ''}helix-reprint-source-${Date.now()}.gcode`;
-        await FileSystem.downloadAsync(fileUrl(activeUrl, 'gcodes', selectedFile.path), sourcePath);
+        const url = fileUrl(activeUrl, 'gcodes', selectedFile.path);
+        if (hasMoonrakerKey(activeUrl)) await downloadAuthorizedMoonrakerFile(url, sourcePath);
+        else await FileSystem.downloadAsync(url, sourcePath);
         let workPath = sourcePath;
         if (needsRemap) {
           const source = await FileSystem.readAsStringAsync(sourcePath);

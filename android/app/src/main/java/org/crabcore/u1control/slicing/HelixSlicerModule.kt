@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.CookieManager
 import androidx.security.crypto.EncryptedSharedPreferences
+import org.crabcore.u1control.moonraker.MoonrakerCredentials
 import androidx.security.crypto.MasterKey
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
@@ -1251,7 +1252,7 @@ class HelixSlicerModule(
         val base = normalizeHttpBase(baseUrl)
         val sizeMb = file.length() / (1024L * 1024L)
         val timeout = maxOf(30L, minOf(300L, sizeMb + 30L))
-        val client = OkHttpClient.Builder()
+        val client = MoonrakerCredentials.protect(OkHttpClient.Builder())
           .connectTimeout(20, TimeUnit.SECONDS)
           .writeTimeout(timeout, TimeUnit.SECONDS)
           .readTimeout(timeout, TimeUnit.SECONDS)

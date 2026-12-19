@@ -20,6 +20,7 @@ import {
   normalizeMoonrakerUrl,
   validatePrinterConnectionTarget,
 } from '../../services/moonraker';
+import { hasMoonrakerCredentialEditor, hasSavedMoonrakerKey } from '../../services/moonrakerCredentials';
 import { t } from '../../services/i18n';
 import { bambuConnectionFailureMessage } from '../../services/bambuConnection';
 import { BambuError, probeBambuStatus } from '../../services/bambuMqtt';
@@ -84,7 +85,7 @@ export default function PrinterEditorModal({
   printer: PrinterEntry | null;
   mode?: 'add' | 'edit';
   onClose: () => void;
-  onSave: (printer: PrinterEntry) => Promise<boolean>;
+  onSave: (printer: PrinterEntry, apiKey?: string) => Promise<boolean>;
 }) {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
@@ -95,6 +96,9 @@ export default function PrinterEditorModal({
   const [kindOpen, setKindOpen] = useState(false);
   const [serialNumber, setSerialNumber] = useState('');
   const [checkCode, setCheckCode] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [hasApiKey, setHasApiKey] = useState(false);
+  const [removeApiKey, setRemoveApiKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionTest, setConnectionTest] = useState<{
@@ -116,6 +120,14 @@ export default function PrinterEditorModal({
     setConnectionTest(null);
     setValidationMessage(null);
     setKindOpen(false);
+    setApiKey('');
+    setHasApiKey(false);
+    setRemoveApiKey(false);
+    let active = true;
+    void hasSavedMoonrakerKey(printer).then((saved) => {
+      if (active) setHasApiKey(saved);
+    }).catch(() => {});
+    return () => { active = false; };
   }, [printer]);
 
   useEffect(() => {
@@ -130,6 +142,7 @@ export default function PrinterEditorModal({
   // without them there is no connection at all, not just no filament data.
   const isBambu = kind === 'bambu-lan';
   const wantsCredentials = isAd5x || isBambu;
+  const canUseMoonrakerKey = hasMoonrakerCredentialEditor() && !wantsCredentials;
 
   const testBambuConnection = async () => {
     const normalizedUrl = normalizeBaseUrl(url);
@@ -223,7 +236,7 @@ export default function PrinterEditorModal({
         kind,
         serialNumber: wantsCredentials ? serialNumber.trim() : '',
         checkCode: wantsCredentials ? checkCode.trim() : '',
-      });
+      }, canUseMoonrakerKey ? apiKey.trim() || (removeApiKey ? '' : undefined) : undefined);
       if (saved) onClose();
     } catch (error) {
       setValidationMessage(
@@ -364,6 +377,28 @@ export default function PrinterEditorModal({
                 onChange={setTailscaleUrl}
                 placeholder="http://100.x.y.z:7125"
               />
+            ) : null}
+            {canUseMoonrakerKey ? (
+              <>
+                <Field
+                  label={t('Moonraker API key')}
+                  value={apiKey}
+                  onChange={setApiKey}
+                  placeholder={hasApiKey && !removeApiKey ? t('Saved · enter a new key to replace it') : t('Optional')}
+                  keyboardType="default"
+                  secureTextEntry
+                />
+                <Text style={styles.note}>
+                  {t('If Moonraker requires a login, paste the API key from your printer’s web interface. Re-enter it when changing printer addresses.')}
+                </Text>
+                {hasApiKey && !apiKey ? (
+                  <TouchableOpacity style={styles.testConnectionAction} onPress={() => setRemoveApiKey(!removeApiKey)}>
+                    <Text style={styles.testConnectionText}>
+                      {removeApiKey ? t('Keep saved API key') : t('Remove saved API key')}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
             ) : null}
             {/* AD5X camera routing follows its LAN/Tailscale host automatically. */}
             {!wantsCredentials ? (
@@ -532,6 +567,7 @@ function Field({
   placeholder,
   keyboardType = 'url',
   autoCapitalize = 'none',
+  secureTextEntry = false,
 }: {
   label: string;
   value: string;
@@ -539,6 +575,7 @@ function Field({
   placeholder: string;
   keyboardType?: React.ComponentProps<typeof TextInput>['keyboardType'];
   autoCapitalize?: React.ComponentProps<typeof TextInput>['autoCapitalize'];
+  secureTextEntry?: boolean;
 }) {
   return (
     <View style={styles.field}>
@@ -552,6 +589,8 @@ function Field({
         autoCapitalize={autoCapitalize}
         autoCorrect={false}
         keyboardType={keyboardType}
+        secureTextEntry={secureTextEntry}
+        importantForAutofill={secureTextEntry ? 'no' : 'auto'}
       />
     </View>
   );

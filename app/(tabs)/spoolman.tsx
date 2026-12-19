@@ -16,7 +16,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useMoonraker } from '../../hooks/useMoonraker';
 import { useSettings } from '../../hooks/useSettings';
-import { api, applyConfigIfChanged, normalizeBaseUrl } from '../../services/moonraker';
+import { api } from '../../services/moonraker';
+import { configurePrinterSpoolman } from '../../services/spoolmanSetup';
 import Dropdown from '../../components/Dropdown';
 import SpoolLabel from '../../components/SpoolLabel';
 import SpoolScanner from '../../components/SpoolScanner';
@@ -110,7 +111,7 @@ function filamentTitle(f: Filament): string {
 export default function SpoolmanScreen() {
   const { connection, activeUrl } = useMoonraker();
   const { showAlert, alertDialog } = useThemedAlert();
-  useSettings(); // re-render on language/theme change
+  const { settings } = useSettings();
   const [spools, setSpools] = useState<Spool[]>([]);
   const [filaments, setFilaments] = useState<Filament[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
@@ -169,19 +170,11 @@ export default function SpoolmanScreen() {
     if (connection === 'connected') refresh();
   }, [connection, refresh]);
 
-  // Write [spoolman] into Moonraker config and restart the printer service.
   const configurePrinter = async () => {
-    const server = normalizeBaseUrl(serverInput);
-    if (!server) return;
+    if (!serverInput.trim() || !settings.activePrinterId) return;
     setConfiguring(true);
     try {
-      const changed = await applyConfigIfChanged(
-        activeUrl,
-        'extended/moonraker',
-        'spoolman.cfg',
-        `# Spoolman filament tracking (written by Helix)\n[spoolman]\nserver: ${server}\nsync_rate: 5\n`
-      );
-      if (changed) await new Promise((r) => setTimeout(r, 8000));
+      await configurePrinterSpoolman(activeUrl, settings.activePrinterId, serverInput);
       await refresh();
     } catch (e: any) {
       showAlert({ title: t('Error'), message: String(e?.message ?? e), icon: 'alert-circle-outline' });

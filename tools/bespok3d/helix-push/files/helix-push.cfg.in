@@ -1,0 +1,2 @@
+[helix_push]
+relay_url: $HELIX_RELAY_URL

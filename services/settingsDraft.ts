@@ -12,6 +12,7 @@ export const DRAFT_SETTING_KEYS = [
   'notifyPrintPaused',
   'notifyPrintCancelled',
   'notifyPrintProgress',
+  'notifyOngoingPrint',
   'notifyFilamentRunout',
   'notifySwapComplete',
   'notifyPrinterError',
@@ -43,6 +44,7 @@ export interface DraftManagedSettings {
   notifyPrintPaused: boolean;
   notifyPrintCancelled: boolean;
   notifyPrintProgress: boolean;
+  notifyOngoingPrint: boolean;
   notifyFilamentRunout: boolean;
   notifySwapComplete: boolean;
   notifyPrinterError: boolean;

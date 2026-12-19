@@ -5,6 +5,7 @@ import { colors } from '../constants/theme';
 import { colors as cockpitColors } from '../components/settings/cockpitTheme';
 import { setAccent } from '../components/dashboard/shared';
 import { setNativeAiDetectionSensitivity } from '../services/nativeSlicer';
+import { syncMoonrakerKeys } from '../services/moonrakerCredentials';
 import { DEFAULT_SETTINGS, migrateSettings } from '../services/settingsMigration';
 import type { Settings } from '../services/settingsMigration';
 
@@ -61,6 +62,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         applyAppearance(migrated);
         AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(migrated)).catch(() => {});
         latestRef.current = migrated;
+        await syncMoonrakerKeys(migrated.printers, migrated.activePrinterId).catch(() => {});
         setSettings(migrated);
         // Printer transport must not wait on an unrelated native preference
         // mirror. On a cold Android launch the bridge can still be warming up,
@@ -77,11 +79,15 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const update = useCallback(async (patch: Partial<Settings>) => {
     const next = migrateSettings({ ...latestRef.current, ...patch });
     latestRef.current = next;
-    applyAppearance(next);
-    setSettings(next);
+    if (patch.printers || patch.activePrinterId !== undefined) {
+      await syncMoonrakerKeys(next.printers, next.activePrinterId);
+    }
+    const current = latestRef.current;
+    applyAppearance(current);
+    setSettings(current);
     await Promise.all([
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)),
-      setNativeAiDetectionSensitivity(next.aiDetectionSensitivity),
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(current)),
+      setNativeAiDetectionSensitivity(current.aiDetectionSensitivity),
     ]);
   }, []);
 

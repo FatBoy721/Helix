@@ -9,15 +9,18 @@ import React, {
 } from 'react';
 import { AppState } from 'react-native';
 import {
+  api,
   discoverHelixdRemoteBase,
   helixdLanBaseUrl,
   helixdRemoteMoonrakerUrl,
   isTailscaleUrl,
+  MoonrakerHttpError,
   normalizeBaseUrl,
   normalizeMoonrakerUrl,
   WebcamInfo,
   wsUrl,
 } from '../services/moonraker';
+import { hasMoonrakerKey } from '../services/moonrakerCredentials';
 import {
   PROMPT_DISMISS_GCODE,
   reducePromptLine,
@@ -26,6 +29,7 @@ import {
   type PromptBuildState,
 } from '../services/klipperPrompt';
 import { notifyEvent } from '../services/notifications';
+import { printProgress } from '../services/printProgress';
 import {
   historyFailureMessage,
   terminalPrintStateForHistory,
@@ -532,6 +536,39 @@ export function MoonrakerProvider({ children }: { children: React.ReactNode }) {
     return urls;
   }, []);
 
+  const progressPrinter = settings.printers.find((printer) => printer.id === settings.activePrinterId);
+  const progressPrinterId = settings.notifyOngoingPrint && settings.notificationMode !== 'off'
+    ? progressPrinter?.id || ''
+    : '';
+  const printState = status.print_stats?.state;
+  const progressFilename = status.print_stats?.filename || '';
+  const progressPrinterName = progressPrinter?.name || '';
+
+  useEffect(() => {
+    if (!loaded || !printProgress) return;
+    printProgress.stopUnlessTracking(progressPrinterId);
+  }, [loaded, progressPrinterId]);
+
+  useEffect(() => {
+    const nativeProgress = printProgress;
+    if (!loaded || !nativeProgress || !progressPrinterId || connection !== 'connected') return;
+    if (printState !== 'printing' && printState !== 'paused') return;
+    const start = () => {
+      const endpoints = getUrls();
+      if (endpoints.length) {
+        nativeProgress.start(progressPrinterId, progressPrinterName, progressFilename, endpoints);
+      }
+    };
+    if (AppState.currentState === 'active') start();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') start();
+    });
+    return () => subscription.remove();
+  }, [
+    activeUrl, connection, getUrls, loaded, printState, progressFilename, progressPrinterId,
+    progressPrinterName, settings.connectionMode, settings.primaryUrl, settings.tailscaleUrl,
+  ]);
+
   const connectRef = useRef<() => void>(() => {});
 
   const stopHeartbeat = useCallback(() => {
@@ -602,7 +639,7 @@ export function MoonrakerProvider({ children }: { children: React.ReactNode }) {
     reconnectTimerRef.current = setTimeout(() => connectRef.current(), delay);
   }, [getUrls, refreshAd5xRemoteBase]);
 
-  const connect = useCallback(() => {
+  const connect = useCallback(async () => {
     const gen = ++generationRef.current;
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
@@ -651,8 +688,19 @@ export function MoonrakerProvider({ children }: { children: React.ReactNode }) {
 
     let ws: WebSocket;
     try {
-      ws = new WebSocket(wsUrl(url));
-    } catch {
+      let endpoint = wsUrl(url);
+      if (hasMoonrakerKey(url)) {
+        const token = await api.socketToken(url, urls.length > 1 ? 3000 : 7000);
+        if (gen !== generationRef.current) return;
+        if (typeof token !== 'string' || !token) throw new Error('Moonraker did not return a socket token.');
+        endpoint += `?token=${encodeURIComponent(token)}`;
+      }
+      ws = new WebSocket(endpoint);
+    } catch (error) {
+      if (gen !== generationRef.current) return;
+      if (error instanceof MoonrakerHttpError && (error.status === 401 || error.status === 403)) {
+        addLine('error', '// Moonraker rejected the API key. Check it in Edit printer.');
+      }
       scheduleReconnect();
       return;
     }

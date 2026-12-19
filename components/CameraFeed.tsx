@@ -44,31 +44,22 @@ const SNAPSHOT_POLL_MS = 250;
 function NativeSnapshotFeed({
   url,
   paused,
-  resetKey,
 }: {
   url: string;
   paused: boolean;
-  resetKey: string;
 }) {
   const [failed, setFailed] = useState(false);
   const [displayedUri, setDisplayedUri] = useState<string | null>(null);
-  const prevPathRef = useRef<string | null>(null);
+  const [pendingUri, setPendingUri] = useState<string | null>(null);
+  const pendingRef = useRef<string | null>(null);
   const inFlightRef = useRef(false);
-
-  useEffect(() => {
-    setFailed(false);
-    setDisplayedUri(null);
-    const stale = prevPathRef.current;
-    prevPathRef.current = null;
-    if (stale) FileSystem.deleteAsync(stale, { idempotent: true }).catch(() => {});
-  }, [resetKey]);
 
   useEffect(() => {
     if (paused) return;
     let cancelled = false;
 
     const poll = async () => {
-      if (cancelled || inFlightRef.current) return;
+      if (cancelled || inFlightRef.current || pendingRef.current) return;
       const cacheDir = FileSystem.cacheDirectory;
       if (!cacheDir) return;
       inFlightRef.current = true;
@@ -82,11 +73,8 @@ function NativeSnapshotFeed({
           return;
         }
         if (result.status >= 200 && result.status < 300) {
-          setFailed(false);
-          setDisplayedUri(result.uri);
-          const previous = prevPathRef.current;
-          prevPathRef.current = targetPath;
-          if (previous) FileSystem.deleteAsync(previous, { idempotent: true }).catch(() => {});
+          pendingRef.current = result.uri;
+          setPendingUri(result.uri);
         } else {
           setFailed(true);
           FileSystem.deleteAsync(targetPath, { idempotent: true }).catch(() => {});
@@ -105,15 +93,53 @@ function NativeSnapshotFeed({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [url, paused, resetKey]);
+  }, [url, paused]);
+
+  const finishFrame = (uri: string, loaded: boolean) => {
+    if (pendingRef.current !== uri) return;
+    pendingRef.current = null;
+    setPendingUri(null);
+    setFailed(!loaded);
+    if (loaded) setDisplayedUri(uri);
+  };
 
   return (
     <View style={styles.webview}>
-      {displayedUri && (
-        <Image source={{ uri: displayedUri }} style={styles.snapshotImage} resizeMode="contain" />
-      )}
+      {[displayedUri, pendingUri].map((uri) => uri && (
+        <SnapshotFrame
+          key={uri}
+          uri={uri}
+          visible={uri === displayedUri}
+          onLoad={() => finishFrame(uri, true)}
+          onError={() => finishFrame(uri, false)}
+        />
+      ))}
       {failed && <Text style={styles.reconnecting}>reconnecting…</Text>}
     </View>
+  );
+}
+
+// Decode the incoming frame in a separate layer. Its native image stays mounted
+// when it becomes visible, and the previous file is removed after it unmounts.
+function SnapshotFrame({ uri, visible, onLoad, onError }: {
+  uri: string;
+  visible: boolean;
+  onLoad: () => void;
+  onError: () => void;
+}) {
+  useEffect(() => () => {
+    void FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+  }, [uri]);
+
+  return (
+    <Image
+      source={{ uri }}
+      style={[styles.snapshotImage, !visible && styles.hiddenFrame]}
+      resizeMode="contain"
+      fadeDuration={0}
+      onLoad={onLoad}
+      onError={onError}
+    />
   );
 }
 
@@ -246,10 +272,10 @@ var statusEl = document.getElementById('s');
 var stopped = false;
 var readySent = false;
 var snapshotTimer = null;
-var reloadTimer = null;
-var readyPoll = null;
 var controller = null;
 var prevUrl = null;
+var decoding = null;
+var latestFrame = null;
 var lastFrame = 0;
 var watchdog = null;
 
@@ -303,14 +329,34 @@ function findMarker(b, second, from) {
 
 function showFrame(bytes) {
   lastFrame = Date.now();
-  setStatus('');
-  var u = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
-  img.onload = function () {
+  latestFrame = bytes;
+  decodeNext();
+}
+
+function decodeNext() {
+  if (stopped || decoding || !latestFrame) return;
+  var u = URL.createObjectURL(new Blob([latestFrame], { type: 'image/jpeg' }));
+  var next = new Image();
+  decoding = u;
+  latestFrame = null;
+  next.onload = function () {
+    if (stopped) return;
+    img.replaceWith(next);
+    img = next;
     if (prevUrl) URL.revokeObjectURL(prevUrl);
     prevUrl = u;
+    decoding = null;
+    setStatus('');
     notifyReady();
+    decodeNext();
   };
-  img.src = u;
+  next.onerror = function () {
+    if (stopped) return;
+    URL.revokeObjectURL(u);
+    decoding = null;
+    decodeNext();
+  };
+  next.src = u;
 }
 
 async function liveLoop() {
@@ -365,11 +411,10 @@ watchdog = setInterval(function () {
 function stopPlayer() {
   stopped = true;
   if (snapshotTimer) clearInterval(snapshotTimer);
-  if (reloadTimer) clearTimeout(reloadTimer);
-  if (readyPoll) clearInterval(readyPoll);
   if (watchdog) clearInterval(watchdog);
   if (controller) { try { controller.abort(); } catch (e) {} }
   if (prevUrl) { try { URL.revokeObjectURL(prevUrl); } catch (e) {} }
+  if (decoding) { try { URL.revokeObjectURL(decoding); } catch (e) {} }
 }
 
 window.addEventListener('pagehide', stopPlayer);
@@ -553,6 +598,7 @@ export default function CameraFeed({
   const [savingSnapshot, setSavingSnapshot] = useState(false);
   const [readyPlayerKey, setReadyPlayerKey] = useState<string | null>(null);
   const [snapshotFallbackKey, setSnapshotFallbackKey] = useState<string | null>(null);
+  const [unavailablePreviewUri, setUnavailablePreviewUri] = useState<string | null>(null);
   // Set when the H.264 player reports it cannot run here; drops to MJPEG.
   const [h264FailedKey, setH264FailedKey] = useState<string | null>(null);
   const [screenFocused, setScreenFocused] = useState(true);
@@ -605,6 +651,7 @@ export default function CameraFeed({
         : undefined,
     [h264FailedKey, isWebrtcPage, playerKey, url],
   );
+  const activePlayerKey = h264Url ? `${playerKey}-h264` : playerKey;
 
   const mjpegBridgeUrl = useMemo(
     () =>
@@ -642,7 +689,7 @@ export default function CameraFeed({
     () => (snapshotUrl ? cacheBustUrl(snapshotUrl) : undefined),
     [snapshotUrl, playerKey],
   );
-  const liveFrameReady = readyPlayerKey === playerKey;
+  const liveFrameReady = readyPlayerKey === activePlayerKey;
   const useSnapshotFallback =
     isWebrtcPage && !!snapshotUrl && !liveFrameReady && snapshotFallbackKey === playerKey;
   const showSnapshotPreview =
@@ -652,13 +699,17 @@ export default function CameraFeed({
     !useSnapshotFallback;
 
   useEffect(() => {
-    if (!showSnapshotPreview) return;
+    if (streamPaused) {
+      setReadyPlayerKey(null);
+      return;
+    }
+    if (!isWebrtcPage || liveFrameReady || useSnapshotFallback || (!h264Url && !snapshotUrl)) return;
     const timeout = setTimeout(() => {
-      setSnapshotFallbackKey(playerKey);
+      if (h264Url) setH264FailedKey(playerKey);
+      else setSnapshotFallbackKey(playerKey);
     }, LIVE_PREVIEW_TIMEOUT_MS);
     return () => clearTimeout(timeout);
-  }, [playerKey, showSnapshotPreview]);
-
+  }, [h264Url, isWebrtcPage, liveFrameReady, playerKey, snapshotUrl, streamPaused, useSnapshotFallback]);
 
   const syncRemoteScreenPause = useCallback(() => {
     if (!isRemoteScreen) return;
@@ -678,8 +729,8 @@ export default function CameraFeed({
 
   const handleWebViewMessage = (event: WebViewMessageEvent) => {
     const data = event.nativeEvent.data;
-    if (data === WEBRTC_FIRST_FRAME_MESSAGE) setReadyPlayerKey(playerKey);
-    else if (data === H264_FAILED_MESSAGE) setH264FailedKey(playerKey);
+    if (data === WEBRTC_FIRST_FRAME_MESSAGE) setReadyPlayerKey(activePlayerKey);
+    else if (h264Url && data === H264_FAILED_MESSAGE) setH264FailedKey(playerKey);
   };
 
   const openFullscreen = async () => {
@@ -761,13 +812,13 @@ export default function CameraFeed({
     <View style={styles.feedContainer}>
       {snapshotUrl &&
       ((!isRemoteScreen && !isWebrtcPage && isSnapshot) || useSnapshotFallback) ? (
-        <NativeSnapshotFeed url={snapshotUrl} paused={streamPaused} resetKey={playerKey} />
+        <NativeSnapshotFeed key={`${playerKey}-${snapshotUrl}`} url={snapshotUrl} paused={streamPaused} />
       ) : (
       <>
       {isRemoteScreen || !streamPaused ? (
         <WebView
           ref={webViewRef}
-          key={playerKey}
+          key={activePlayerKey}
           source={webViewSource}
           style={styles.webview}
           originWhitelist={['*']}
@@ -779,7 +830,7 @@ export default function CameraFeed({
           mediaPlaybackRequiresUserAction={false}
           allowsInlineMediaPlayback
           injectedJavaScript={
-            isWebrtcPage && !mjpegBridgeUrl ? WEBRTC_FIRST_FRAME_SCRIPT : undefined
+            isWebrtcPage && !h264Url && !mjpegBridgeUrl ? WEBRTC_FIRST_FRAME_SCRIPT : undefined
           }
           injectedJavaScriptBeforeContentLoaded={
             isRemoteScreen ? screenPauseBootstrap : undefined
@@ -794,12 +845,15 @@ export default function CameraFeed({
       )}
       {!streamPaused && showSnapshotPreview && previewUri && (
         <View pointerEvents="none" style={styles.snapshotPreview}>
-          <Image
-            source={{ uri: previewUri }}
-            style={styles.snapshotPreviewImage}
-            resizeMode="contain"
-            onError={() => setSnapshotFallbackKey(playerKey)}
-          />
+          {unavailablePreviewUri !== previewUri && (
+            <Image
+              source={{ uri: previewUri }}
+              style={styles.snapshotPreviewImage}
+              resizeMode="contain"
+              fadeDuration={0}
+              onError={() => setUnavailablePreviewUri(previewUri)}
+            />
+          )}
           <View style={styles.liveStartingBadge}>
             <Text style={styles.liveStartingText}>Starting live camera…</Text>
           </View>
@@ -921,19 +975,11 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   snapshotImage: {
-    width: '100%',
-    height: '100%',
-  },
-  snapshotImageOverlay: {
     ...StyleSheet.absoluteFillObject,
     width: '100%',
     height: '100%',
   },
-  // Hidden but mounted so the frame decodes before it is shown.
-  preloaderImage: {
-    position: 'absolute',
-    width: 1,
-    height: 1,
+  hiddenFrame: {
     opacity: 0,
   },
   reconnecting: {

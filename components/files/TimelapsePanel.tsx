@@ -8,8 +8,9 @@
 //     a separate block, so the frame is the thing you scan
 //   - a summary strip up top, because timelapses are usually what has filled
 //     the printer's SD card
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Image,
   Linking,
   Modal,
@@ -20,6 +21,8 @@ import {
   Text,
   View,
 } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -29,8 +32,10 @@ import { t } from '../../services/i18n';
 import {
   formatBytes,
   useTimelapses,
-  type TimelapseClip,
 } from '../../hooks/useTimelapses';
+import type { TimelapseClip } from '../../services/timelapses';
+import { useThemedAlert } from '../../hooks/useThemedAlert';
+import { downloadAuthorizedMoonrakerFile, hasMoonrakerKey } from '../../services/moonrakerCredentials';
 
 const PAGE = 16;
 
@@ -48,11 +53,36 @@ function clipTime(epoch: number): string {
   return new Date(epoch * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
+function temporaryClipUri(clip: TimelapseClip): string {
+  const filename = clip.path.split('/').pop()?.replace(/[^a-zA-Z0-9._-]/g, '_') ?? 'clip.mp4';
+  return `${FileSystem.cacheDirectory}helix-${Date.now()}-${filename.slice(-100)}`;
+}
+
 export default function TimelapsePanel({ base, connected }: { base: string; connected: boolean }) {
   const library = useTimelapses(base, connected);
   const [playing, setPlaying] = useState<TimelapseClip | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const { showAlert, alertDialog } = useThemedAlert();
+  const authenticated = hasMoonrakerKey(base);
 
   const sections = groupByDay(library.clips);
+  const shareClip = async (clip: TimelapseClip) => {
+    if (!authenticated) {
+      await Linking.openURL(clip.videoUrl).catch(() => {});
+      return;
+    }
+    if (sharing) return;
+    setSharing(true);
+    const target = temporaryClipUri(clip);
+    try {
+      await downloadAuthorizedMoonrakerFile(clip.videoUrl, target);
+      await Sharing.shareAsync(target);
+    } catch (error) {
+      showAlert({ title: t('Could not download timelapse'), message: String(error instanceof Error ? error.message : error) });
+    } finally {
+      setSharing(false);
+    }
+  };
 
   return (
     <>
@@ -102,11 +132,12 @@ export default function TimelapsePanel({ base, connected }: { base: string; conn
         }
         renderSectionHeader={({ section }) => <Text style={styles.dayLabel}>{section.title}</Text>}
         renderItem={({ item }) => (
-          <ClipCard clip={item} onPlay={() => setPlaying(item)} />
+          <ClipCard clip={item} onPlay={() => setPlaying(item)} onShare={() => void shareClip(item)} sharing={sharing} />
         )}
       />
 
-      <PlayerModal clip={playing} onClose={() => setPlaying(null)} />
+      <PlayerModal key={base} clip={playing} authenticated={authenticated} onClose={() => setPlaying(null)} />
+      {alertDialog}
     </>
   );
 }
@@ -122,7 +153,9 @@ function groupByDay(clips: TimelapseClip[]): { title: string; data: TimelapseCli
   return out;
 }
 
-function ClipCard({ clip, onPlay }: { clip: TimelapseClip; onPlay: () => void }) {
+function ClipCard({ clip, onPlay, onShare, sharing }: {
+  clip: TimelapseClip; onPlay: () => void; onShare: () => void; sharing: boolean;
+}) {
   return (
     <Pressable onPress={onPlay} style={({ pressed }) => [styles.card, pressed && { opacity: 0.82 }]}>
       <View style={styles.posterWrap}>
@@ -149,20 +182,36 @@ function ClipCard({ clip, onPlay }: { clip: TimelapseClip; onPlay: () => void })
         </View>
         <Pressable
           hitSlop={8}
-          onPress={() => {
-            void Linking.openURL(clip.videoUrl).catch(() => {});
-          }}
+          onPress={onShare}
+          disabled={sharing}
           style={({ pressed }) => [styles.download, pressed && { opacity: 0.7 }]}
         >
-          <MaterialCommunityIcons name="download" size={17} color={P.accent} />
+          {sharing ? <ActivityIndicator size="small" color={P.accent} />
+            : <MaterialCommunityIcons name="download" size={17} color={P.accent} />}
         </Pressable>
       </View>
     </Pressable>
   );
 }
 
-function PlayerModal({ clip, onClose }: { clip: TimelapseClip | null; onClose: () => void }) {
+function PlayerModal({ clip, authenticated, onClose }: {
+  clip: TimelapseClip | null; authenticated: boolean; onClose: () => void;
+}) {
   const insets = useSafeAreaInsets();
+  const [local, setLocal] = useState<{ clip: TimelapseClip; uri?: string; error?: string } | null>(null);
+  useEffect(() => {
+    if (!clip || !authenticated) return;
+    const target = temporaryClipUri(clip);
+    let active = true;
+    const clean = () => FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
+    void downloadAuthorizedMoonrakerFile(clip.videoUrl, target).then(
+      (uri) => { if (active) setLocal({ clip, uri }); else void clean(); },
+      (error: Error) => { if (active) setLocal({ clip, error: error.message }); },
+    );
+    return () => { active = false; setLocal(null); void clean(); };
+  }, [authenticated, clip]);
+  const result = local?.clip === clip ? local : null;
+  const video = authenticated ? result?.uri : clip?.videoUrl;
   return (
     <Modal
       visible={clip !== null}
@@ -171,16 +220,23 @@ function PlayerModal({ clip, onClose }: { clip: TimelapseClip | null; onClose: (
       supportedOrientations={['landscape', 'portrait']}
     >
       <View style={styles.player}>
-        {clip ? (
+        {video ? (
           <WebView
-            source={{ html: playerHtml(clip.videoUrl) }}
+            source={{ html: playerHtml(video), ...(authenticated ? { baseUrl: FileSystem.cacheDirectory ?? undefined } : {}) }}
             style={styles.playerWeb}
-            originWhitelist={['*']}
+            originWhitelist={authenticated ? ['file://*', 'about:blank'] : ['*']}
+            allowFileAccess={authenticated}
             javaScriptEnabled
             allowsInlineMediaPlayback
             mediaPlaybackRequiresUserAction={false}
             mixedContentMode="always"
           />
+        ) : clip ? (
+          <View style={styles.playerStatus}>
+            {result?.error
+              ? <Text style={{ color: P.text }}>{result.error}</Text>
+              : <ActivityIndicator color={P.accent} />}
+          </View>
         ) : null}
         <Pressable
           onPress={onClose}
@@ -195,6 +251,7 @@ function PlayerModal({ clip, onClose }: { clip: TimelapseClip | null; onClose: (
 }
 
 const styles = StyleSheet.create({
+  playerStatus: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: PAGE },
   content: { padding: PAGE, paddingBottom: 40, gap: 10 },
 
   summary: {

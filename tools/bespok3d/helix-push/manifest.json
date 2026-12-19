@@ -1,0 +1,35 @@
+{
+  "name": "helix-push",
+  "title": "Helix Firebase notifications",
+  "version": "1.0.0",
+  "description": "Sends Moonraker print events to the Helix Firebase relay.",
+  "category": "printing",
+  "printer_specific": true,
+  "source": "https://github.com/AgentKosticka/Helix/tree/main/tools/bespok3d/helix-push",
+  "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+  "author": "Helix",
+  "min_daemon_version": "0.12.24",
+  "min_jinni_version": "0.1.10",
+  "requires": {
+    "capabilities": ["snapmaker-u1"],
+    "variables": []
+  },
+  "config": [
+    {
+      "key": "HELIX_RELAY_URL",
+      "label": "Helix relay URL",
+      "type": "string",
+      "required": true,
+      "scope": "printer",
+      "userEditable": false
+    }
+  ],
+  "install": {
+    "templates": [{"from": "files/helix-push.cfg.in", "to": "helix-push.cfg"}],
+    "symlinks": [
+      {"from": "files/helix_push.py", "to": "$MOONRAKER_COMPONENTS/helix_push.py"},
+      {"from": "helix-push.cfg", "to": "$BESPOK3D_MOONRAKER/helix-push.cfg"}
+    ],
+    "restart": ["moonraker"]
+  }
+}

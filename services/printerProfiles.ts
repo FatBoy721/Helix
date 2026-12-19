@@ -305,7 +305,7 @@ export function resolveMachineProfile(printer: BedIdentity | null | undefined): 
 }
 
 
-/** Identity fields Moonraker exposes, from two different endpoints. */
+/** Identity fields Moonraker exposes. */
 export interface PrinterIdentity {
   /** `machine/system_info` → system_info.product_info (PAXX/Snapmaker only). */
   machineType?: string;
@@ -313,6 +313,7 @@ export interface PrinterIdentity {
   deviceName?: string;
   /** `printer/info` → hostname. The FlashForge Klipper mod reports "flashforge". */
   hostname?: string;
+  objects?: readonly string[];
 }
 
 function lower(value: string | undefined): string {
@@ -325,8 +326,11 @@ export function detectPrinterKind(identity: PrinterIdentity): PrinterKind {
   const hostname = lower(identity.hostname);
   const deviceName = lower(identity.deviceName);
 
-  // PAXX publishes product_info; stock Klipper builds do not.
-  if (machineType.includes('u1') || serial.startsWith('811')) return 'snapmaker-u1';
+  // Stock U1 and Bespok3d expose Snapmaker's Klipper objects without PAXX product_info.
+  if (machineType.includes('u1') || serial.startsWith('811') ||
+    (identity.objects?.includes('machine_state_manager') && identity.objects.includes('print_task_config'))) {
+    return 'snapmaker-u1';
+  }
 
   // The Adventurer 5M/5X Klipper mod keeps the vendor hostname, which is the
   // only identity it reliably exposes — product_info is absent there.

@@ -182,8 +182,41 @@ tasks.register("syncLegalAssets", Sync) {
     from new File(projectRoot, "licenses/HelixScreen-GPL-3.0.txt")
 }
 android.sourceSets.main.assets.srcDir generatedLegalAssetsDirectory
+
+def helixPushSource = new File(projectRoot, "tools/bespok3d/helix-push")
+def generatedPluginAssets = layout.buildDirectory.dir("generated/plugin-assets")
+def helixPushPackage = generatedPluginAssets.map { it.file("bespok3d/helix-push.b3") }
+tasks.register("bundleHelixPushPlugin") {
+    def payload = ["files/helix_push.py", "files/helix-push.cfg.in"]
+    def manifestFile = new File(helixPushSource, "manifest.json")
+    inputs.file(manifestFile)
+    inputs.files(payload.collect { new File(helixPushSource, it) })
+    outputs.file(helixPushPackage)
+    doLast {
+        def manifest = new groovy.json.JsonSlurper().parse(manifestFile)
+        def members = payload.collectEntries { path -> [(path): new File(helixPushSource, path).bytes] }
+        manifest.files = members.collect { path, contents ->
+            def sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(contents).encodeHex().toString()
+            [path: path, sha256: sha256, mode: "0644"]
+        }
+        members["manifest.json"] = groovy.json.JsonOutput.toJson(manifest).getBytes("UTF-8")
+        def archive = helixPushPackage.get().asFile
+        archive.parentFile.mkdirs()
+        new java.util.zip.ZipOutputStream(archive.newOutputStream()).withCloseable { zip ->
+            members.each { path, contents ->
+                def entry = new java.util.zip.ZipEntry(path)
+                entry.time = 0L
+                zip.putNextEntry(entry)
+                zip.write(contents)
+                zip.closeEntry()
+            }
+        }
+    }
+}
+android.sourceSets.main.assets.srcDir generatedPluginAssets
 tasks.named("preBuild").configure {
     dependsOn tasks.named("syncLegalAssets")
+    dependsOn tasks.named("bundleHelixPushPlugin")
 }
 
 // Apply static values from `gradle.properties` to the `android.packagingOptions`
